@@ -567,7 +567,11 @@ def get_memory_context(user_id, *, db=None):
         return {"personalization_text": "", "memories": []}
 
     with session_scope(db) as session:
-        personalization_text = get_personalization_text(user_id, db=session)
+        # Context assembly is a read path. Do not create an empty profile here:
+        # chat preparation may run in a separate transaction before a new user is committed.
+        personalization_text = session.scalar(
+            select(UserPersonalization.personalization_text).where(UserPersonalization.user_id == user_id)
+        ) or ""
         memories = list_active_memories(user_id, db=session)
         return {
             "personalization_text": personalization_text,

@@ -134,10 +134,15 @@ class AppSettings:
     vector_store: str
     embedding_provider: str
     embedding_model: str
+    embedding_dimensions: int
     embedding_api_key: str
     rag_top_k: int
     rag_chunk_size_chars: int
     rag_chunk_overlap_chars: int
+    pgvector_index_type: str
+    pgvector_ivfflat_lists: int
+    pgvector_hnsw_m: int
+    pgvector_hnsw_ef_construction: int
 
     @property
     def is_production(self):
@@ -320,11 +325,16 @@ def load_settings(app_root):
         ai_max_output_tokens=env_int("AI_MAX_OUTPUT_TOKENS", 8192),
         memory_debug_enabled=env_bool("NEXA_MEMORY_DEBUG", False),
         rag_enabled=env_bool("RAG_ENABLED", True),
-        vector_store=env_value("VECTOR_STORE", "simple").lower() or "simple",
+        vector_store=env_value("VECTOR_STORE", "pgvector").lower() or "pgvector",
         embedding_provider=env_value("EMBEDDING_PROVIDER", "local").lower() or "local",
         embedding_model=env_value("EMBEDDING_MODEL", "local-hash-embedding"),
+        embedding_dimensions=max(1, env_int("EMBEDDING_DIMENSIONS", 256)),
         embedding_api_key=env_value("EMBEDDING_API_KEY"),
         rag_top_k=max(1, env_int("RAG_TOP_K", 5)),
         rag_chunk_size_chars=max(500, env_int("RAG_CHUNK_SIZE_CHARS", 1500)),
         rag_chunk_overlap_chars=max(0, env_int("RAG_CHUNK_OVERLAP_CHARS", 250)),
+        pgvector_index_type=env_value("PGVECTOR_INDEX_TYPE", "hnsw").lower() or "hnsw",
+        pgvector_ivfflat_lists=max(1, env_int("PGVECTOR_IVFFLAT_LISTS", 100)),
+        pgvector_hnsw_m=max(2, env_int("PGVECTOR_HNSW_M", 16)),
+        pgvector_hnsw_ef_construction=max(4, env_int("PGVECTOR_HNSW_EF_CONSTRUCTION", 64)),
     )

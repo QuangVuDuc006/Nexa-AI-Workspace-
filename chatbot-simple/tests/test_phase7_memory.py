@@ -4,10 +4,11 @@ from sqlalchemy import func, select
 
 from conftest import login
 from services.ai.context_builder import build_conversation_context
-from services.database import Conversation, Message, User, UserMemory, db_session, utc_now
+from services.database import Conversation, Message, User, UserMemory, UserPersonalization, db_session, utc_now
 from services.memory_service import (
     create_memory,
     detect_explicit_memory,
+    get_memory_context,
     list_active_memories,
     maybe_run_auto_memory,
     update_personalization_text,
@@ -288,3 +289,17 @@ def test_context_builder_injects_personalization_and_active_memories(client):
     assert context.index("User personalization:") < context.index("User memories:")
     assert context.index("User memories:") < context.index("Conversation history:")
     assert context.index("Conversation history:") < context.index("Current user message:")
+
+
+def test_memory_context_read_does_not_create_an_empty_profile(client):
+    login(client)
+    db = db_session()
+    add_user(db, "memory-read-user")
+    db.commit()
+
+    context = get_memory_context("memory-read-user", db=db)
+
+    assert context == {"personalization_text": "", "memories": []}
+    assert db.scalar(
+        select(UserPersonalization).where(UserPersonalization.user_id == "memory-read-user")
+    ) is None

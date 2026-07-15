@@ -158,6 +158,38 @@ def get_recent_messages(db, conversation_id, user_id=None, max_messages=12):
     return list(reversed(db.scalars(stmt).all()))
 
 
+def load_conversation_history(conversation_id, max_messages=12, *, db=None, user_id=None):
+    """Load only the data needed to render a conversation history.
+
+    Keeping this separate from prompt composition lets the chat route fetch it in
+    parallel with memory and RAG using an isolated SQLAlchemy session.
+    """
+    owns_session = db is None
+    db = db or db_session()
+
+    try:
+        conversation = get_conversation(db, conversation_id, user_id)
+        messages = get_recent_messages(db, conversation_id, user_id, max_messages)
+        rendered_messages = render_messages(messages)
+        summary = str(getattr(conversation, "summary", "") or "").strip() if conversation else ""
+        logger.warning(
+            "context_builder loaded history",
+            extra={
+                "conversation_id": conversation_id,
+                "resolved_conversation_id": conversation.id if conversation else "",
+                "history_message_count": len(messages),
+                "history_last_2": rendered_messages[-2:],
+            },
+        )
+        return {
+            "summary": summary,
+            "rendered_messages": rendered_messages,
+        }
+    finally:
+        if owns_session:
+            db.close()
+
+
 def render_attachment_lines(attachments, file_budget):
     lines = []
     remaining = file_budget
@@ -381,6 +413,8 @@ def build_conversation_context(
     user_id=None,
     max_context_length=MAX_CONTEXT_LENGTH,
     rag_context_text="",
+    history_context=None,
+    memory_context=None,
 ):
     owns_session = db is None
     db = db or db_session()
@@ -388,26 +422,19 @@ def build_conversation_context(
     answer_mode = detect_answer_mode(user_message)
 
     try:
-        conversation = get_conversation(db, conversation_id, user_id)
-        summary = ""
-
-        if conversation is not None:
-            summary = str(getattr(conversation, "summary", "") or "").strip()
-
-        memory_context = get_memory_context(user_id, db=db) if user_id else {"personalization_text": "", "memories": []}
+        history_context = history_context or load_conversation_history(
+            conversation_id,
+            max_messages,
+            db=db,
+            user_id=user_id,
+        )
+        summary = str(history_context.get("summary") or "").strip()
+        rendered_messages = list(history_context.get("rendered_messages") or [])
+        memory_context = memory_context or (
+            get_memory_context(user_id, db=db) if user_id else {"personalization_text": "", "memories": []}
+        )
         personalization_text = memory_context["personalization_text"]
         memories = memory_context["memories"]
-        messages = get_recent_messages(db, conversation_id, user_id, max_messages)
-        rendered_messages = render_messages(messages)
-        logger.warning(
-            "context_builder loaded history",
-            extra={
-                "conversation_id": conversation_id,
-                "resolved_conversation_id": conversation.id if conversation else "",
-                "history_message_count": len(messages),
-                "history_last_2": rendered_messages[-2:],
-            },
-        )
         summary, fitted_user_message = fit_current_message(
             summary,
             str(user_message or ""),

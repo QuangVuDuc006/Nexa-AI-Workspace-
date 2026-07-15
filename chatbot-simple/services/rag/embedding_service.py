@@ -4,8 +4,10 @@ import hashlib
 import json
 import math
 import re
-import urllib.error
-import urllib.request
+
+import httpx
+
+from services.async_http import async_http
 
 
 DEFAULT_LOCAL_DIMENSIONS = 256
@@ -61,11 +63,12 @@ def local_hash_embedding(text, dimensions=DEFAULT_LOCAL_DIMENSIONS):
 
 
 class EmbeddingService:
-    def __init__(self, provider="local", model="local-hash-embedding", api_key="", timeout=30):
+    def __init__(self, provider="local", model="local-hash-embedding", api_key="", timeout=30, dimensions=DEFAULT_LOCAL_DIMENSIONS):
         self.provider = (provider or "local").strip().lower()
         self.model = (model or "local-hash-embedding").strip()
         self.api_key = str(api_key or "").strip()
         self.timeout = int(timeout or 30)
+        self.dimensions = max(1, int(dimensions or DEFAULT_LOCAL_DIMENSIONS))
 
     @classmethod
     def from_settings(cls, settings):
@@ -74,11 +77,12 @@ class EmbeddingService:
             model=getattr(settings, "embedding_model", "local-hash-embedding"),
             api_key=getattr(settings, "embedding_api_key", ""),
             timeout=getattr(settings, "ai_request_timeout", 30),
+            dimensions=getattr(settings, "embedding_dimensions", DEFAULT_LOCAL_DIMENSIONS),
         )
 
     def create_embedding(self, text):
         if self.provider in {"", "local", "hash", "simple"}:
-            return local_hash_embedding(text)
+            return local_hash_embedding(text, dimensions=self.dimensions)
 
         if self.provider in {"openai", "openai-compatible"}:
             return self._openai_embedding(text)
@@ -91,26 +95,31 @@ class EmbeddingService:
         if not self.api_key:
             raise EmbeddingError("EMBEDDING_API_KEY is required for OpenAI-compatible embeddings.")
 
-        payload = json.dumps({
+        payload = {
             "model": self.model or "text-embedding-3-small",
             "input": str(text or ""),
-        }).encode("utf-8")
-        request = urllib.request.Request(
-            "https://api.openai.com/v1/embeddings",
-            data=payload,
-            headers={
-                "Authorization": f"Bearer {self.api_key}",
-                "Content-Type": "application/json",
-            },
-            method="POST",
-        )
+        }
 
         try:
-            with urllib.request.urlopen(request, timeout=self.timeout) as response:
-                body = json.loads(response.read().decode("utf-8"))
-        except urllib.error.URLError as error:
+            body = async_http.request_json(
+                "POST",
+                "https://api.openai.com/v1/embeddings",
+                json_body=payload,
+                headers={
+                "Authorization": f"Bearer {self.api_key}",
+                "Content-Type": "application/json",
+                },
+                timeout=self.timeout,
+            )
+        except httpx.TimeoutException as error:
+            raise EmbeddingError("Embedding request timed out.") from error
+        except httpx.HTTPStatusError as error:
+            raise EmbeddingError(f"Embedding request failed with status {error.response.status_code}.") from error
+        except httpx.HTTPError as error:
             raise EmbeddingError(f"Embedding request failed: {error}") from error
-        except json.JSONDecodeError as error:
+        except (TimeoutError, OSError) as error:
+            raise EmbeddingError(f"Embedding request failed: {error}") from error
+        except (TypeError, ValueError, json.JSONDecodeError) as error:
             raise EmbeddingError("Embedding provider returned invalid JSON.") from error
 
         try:

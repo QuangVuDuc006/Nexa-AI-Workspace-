@@ -1,14 +1,13 @@
 from flask import Blueprint, Response, current_app, jsonify, stream_with_context
 
-from services.ai.context_builder import build_conversation_context
 from services.ai.conversation_summary import schedule_conversation_summary
 from services.ai.errors import AIProviderError, UpstreamAPIError
 from services.auth import login_required
 from services.database import db_session
+from services.chat_context_pipeline import build_chat_context, schedule_auto_memory
 from services.http import error_response
-from services.memory_service import MemoryValidationError, create_memory, detect_explicit_memory, maybe_run_auto_memory
+from services.memory_service import MemoryValidationError, create_memory, detect_explicit_memory
 from services.persistence import serialize_conversation, serialize_message, update_assistant_message
-from services.rag.rag_context_builder import build_rag_context
 from services.security import csrf_protect, rate_limit
 from services.storage_safety import StorageQuotaError
 
@@ -40,13 +39,6 @@ def capture_explicit_memory(db, user_id, message):
         return create_memory(user_id, "", memory_value, "explicit", 1.0, 1, db=db)
     except MemoryValidationError:
         return None
-
-
-def run_auto_memory(db, user_id):
-    try:
-        return maybe_run_auto_memory(user_id, db=db)
-    except MemoryValidationError:
-        return []
 
 
 def trigger_conversation_summary(user_id, conversation, chat_router, provider_id, model):
@@ -101,23 +93,19 @@ def create_chat_blueprint(deps):
                     "message_preview": payload["message"][:200],
                 },
             )
-            capture_explicit_memory(db, user.id, payload["message"])
+            explicit_memory = capture_explicit_memory(db, user.id, payload["message"])
             chat_router, provider_id, model = selected_chat_router(deps, db, user.id)
-            rag_context = build_rag_context(
-                user.id,
-                payload["message"],
-                db=db,
-                settings=deps.settings,
-                document_ids=payload["attached_document_ids"],
-                conversation_id=payload["conversation_id"],
-            )
-            context_message = build_conversation_context(
-                payload["conversation_id"],
-                payload["message"],
+            prepared_context = build_chat_context(
                 db=db,
                 user_id=user.id,
-                rag_context_text=rag_context["context_text"],
+                conversation_id=payload["conversation_id"],
+                user_message=payload["message"],
+                settings=deps.settings,
+                document_ids=payload["attached_document_ids"],
+                explicit_memory_value=getattr(explicit_memory, "value", ""),
             )
+            rag_context = prepared_context["rag_context"]
+            context_message = prepared_context["context_message"]
             log_memory_debug(
                 deps,
                 "memory_debug chat provider_context",
@@ -138,7 +126,6 @@ def create_chat_blueprint(deps):
             payload["model"] = stream.model
             conversation, user_message, assistant_message = prepare_persisted_chat(deps, payload, db, user.id)
             db.flush()
-            run_auto_memory(db, user.id)
             log_memory_debug(
                 deps,
                 "memory_debug chat resolved_conversation",
@@ -149,6 +136,7 @@ def create_chat_blueprint(deps):
                 },
             )
             db.commit()
+            schedule_auto_memory(user.id)
             reply_parts = []
 
             for chunk in stream.chunks:
@@ -231,23 +219,19 @@ def create_chat_blueprint(deps):
                     "message_preview": payload["message"][:200],
                 },
             )
-            capture_explicit_memory(db, user.id, payload["message"])
+            explicit_memory = capture_explicit_memory(db, user.id, payload["message"])
             chat_router, provider_id, model = selected_chat_router(deps, db, user.id)
-            rag_context = build_rag_context(
-                user.id,
-                payload["message"],
-                db=db,
-                settings=deps.settings,
-                document_ids=payload["attached_document_ids"],
-                conversation_id=payload["conversation_id"],
-            )
-            context_message = build_conversation_context(
-                payload["conversation_id"],
-                payload["message"],
+            prepared_context = build_chat_context(
                 db=db,
                 user_id=user.id,
-                rag_context_text=rag_context["context_text"],
+                conversation_id=payload["conversation_id"],
+                user_message=payload["message"],
+                settings=deps.settings,
+                document_ids=payload["attached_document_ids"],
+                explicit_memory_value=getattr(explicit_memory, "value", ""),
             )
+            rag_context = prepared_context["rag_context"]
+            context_message = prepared_context["context_message"]
             log_memory_debug(
                 deps,
                 "memory_debug stream provider_context",
@@ -268,7 +252,6 @@ def create_chat_blueprint(deps):
             payload["model"] = stream.model
             conversation, user_message, assistant_message = prepare_persisted_chat(deps, payload, db, user.id)
             db.flush()
-            run_auto_memory(db, user.id)
             log_memory_debug(
                 deps,
                 "memory_debug stream resolved_conversation",
@@ -279,6 +262,7 @@ def create_chat_blueprint(deps):
                 },
             )
             db.commit()
+            schedule_auto_memory(user.id)
         except StorageQuotaError as error:
             db.rollback()
             return error_response(403, "upload_quota_exceeded", str(error))

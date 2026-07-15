@@ -1,0 +1,66 @@
+{
+  "version": "1.0",
+  "name": "rag-golden-sample",
+  "description": "Small deterministic corpus for local RAG quality checks.",
+  "default_user_id": "rag-eval-sample-user",
+  "documents": [
+    {
+      "id": "eval-security-handbook",
+      "filename": "security-handbook.txt",
+      "chunks": [
+        {
+          "section_title": "Password Reset",
+          "content": "Password reset links expire after 15 minutes. A reset request is invalid after this interval."
+        },
+        {
+          "section_title": "Multi-factor Authentication",
+          "content": "Users must enroll a second factor before they can access administrator settings."
+        }
+      ]
+    },
+    {
+      "id": "eval-retrieval-guide",
+      "filename": "retrieval-guide.txt",
+      "chunks": [
+        {
+          "section_title": "Top-K",
+          "content": "The knowledge retrieval service returns up to five source chunks for a standard question. This result count is called Top-K."
+        },
+        {
+          "section_title": "Citations",
+          "content": "Answers cite retrieved evidence with a marker in the form [[cite:number]]. Each citation refers to one retrieved source chunk."
+        }
+      ]
+    },
+    {
+      "id": "eval-operations-note",
+      "filename": "operations-note.txt",
+      "chunks": [
+        {
+          "section_title": "Ingestion",
+          "content": "Document ingestion stores extracted text in chunks together with source metadata for later retrieval."
+        }
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "id": "password-reset-expiry",
+      "query": "When does a password reset link expire?",
+      "relevant_chunks": [{"document_id": "eval-security-handbook", "chunk_index": 0}],
+      "answer": "Password reset links expire after 15 minutes [[cite:1]]."
+    },
+    {
+      "id": "retrieval-top-k",
+      "query": "How many source chunks can the knowledge retrieval service return?",
+      "relevant_chunks": [{"document_id": "eval-retrieval-guide", "chunk_index": 0}],
+      "answer": "The knowledge retrieval service returns up to five source chunks [[cite:1]]."
+    },
+    {
+      "id": "citation-format",
+      "query": "What citation marker should answers use for retrieved evidence?",
+      "relevant_chunks": [{"document_id": "eval-retrieval-guide", "chunk_index": 1}],
+      "answer": "Retrieved evidence uses a marker such as [[cite:1]]."
+    }
+  ]
+}

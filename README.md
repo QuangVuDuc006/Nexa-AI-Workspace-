@@ -65,7 +65,7 @@ This repository currently contains:
 
 - Upload support for `pdf`, `docx`, `txt`, `md`, and common image formats.
 - Text extraction for PDF and DOCX files.
-- Document storage with chunking, embeddings, retrieval, and citation metadata.
+- Document storage with chunking, pgvector-backed embeddings, retrieval, and citation metadata.
 - Local hash embeddings by default, with OpenAI-compatible embeddings available through environment configuration.
 - Document search, source file serving, storage usage reporting, and document deletion.
 
@@ -118,6 +118,8 @@ Recommended GitHub screenshots to add later:
 | Flask 3 | Web app, API routes, server-rendered chat pages |
 | SQLAlchemy 2 | ORM models and persistence |
 | Alembic | Database migrations |
+| pgvector | PostgreSQL vector storage and indexed similarity search |
+| HTTPX | Async pooled HTTP for non-streaming embedding requests |
 | Firebase Admin SDK | Firebase token verification |
 | Flask-Limiter | Per-user/IP rate limiting |
 | Redis | Production rate-limit backend |
@@ -144,7 +146,7 @@ Recommended GitHub screenshots to add later:
 | Storage | Usage |
 | --- | --- |
 | SQLite | Local development database |
-| PostgreSQL | Required database for production mode |
+| PostgreSQL + pgvector | Required production database and vector retrieval store |
 | Local filesystem | Uploaded document/image source storage |
 | Redis | Production rate limiting |
 
@@ -276,8 +278,53 @@ Start from [`chatbot-simple/.env.example`](chatbot-simple/.env.example). The mos
 | `MAX_UPLOAD_MB` | Optional | Per-file upload limit |
 | `MAX_UPLOAD_STORAGE_MB_PER_USER` | Optional | Per-user upload storage quota |
 | `RAG_ENABLED` | Optional | Enable/disable document retrieval |
+| `VECTOR_STORE` | Optional | `pgvector` by default; `simple` keeps the legacy Python scan for SQLite/dev fallback |
+| `CHAT_CONTEXT_WORKERS` | Optional | Bounded pool size for concurrent history, memory, and RAG preparation (default: `6`) |
+| `CHAT_BACKGROUND_WORKERS` | Optional | Bounded pool size for automatic-memory work after the response has been persisted (default: `2`) |
+| `ASYNC_HTTP_MAX_CONNECTIONS` | Optional | Maximum connections in the shared async embedding HTTP client (default: `20`) |
+
+---
+
+## Chat Latency
+
+Each chat request now prepares its prompt from three independent, user-scoped sources in parallel: conversation history, active memory, and RAG retrieval. The prompt is still composed in the original order after all three results arrive, so provider input and API responses remain unchanged.
+
+```text
+request validation / provider selection
+                 |
+                 +-- history query (own SQLAlchemy session)
+                 +-- memory query  (own SQLAlchemy session)
+                 +-- RAG + embedding (own SQLAlchemy session, async HTTP for remote embeddings)
+                 |
+                 v
+           compose existing prompt -> provider stream
+```
+
+The application uses a bounded shared thread pool because Flask serves these endpoints synchronously. SQLAlchemy sessions are never shared across threads; each worker creates, closes, and removes its own scoped session. RAG document-use timestamps are written back on the route transaction, preserving normal commit/rollback behavior. Automatic-memory analysis now runs after the initial chat transaction commits, in a bounded background pool, so it no longer delays the first provider token.
+
+Provider token streams remain synchronous by design: Flask's NDJSON response contract consumes a synchronous iterator. Moving those streams to an async client without also moving the app to an ASGI server would add complexity without reducing end-to-end latency. Non-streaming OpenAI-compatible embedding requests use a reusable async HTTP client with connection pooling.
+
+### Benchmarking Context Preparation
+
+The benchmark measures server-side prompt-preparation latency, not model generation time (which varies by provider and output length). It runs the prior serial order and the new concurrent path against the same user, conversation, and retrieval scope.
+
+```bash
+cd chatbot-simple
+python scripts/benchmark_chat_context.py \
+  --user-id user-1 \
+  --conversation-id conv-1 \
+  --query "Summarize the uploaded policy" \
+  --document-id doc-1 \
+  --iterations 20
+```
+
+The expected gain is bounded by the slowest of history, memory, and RAG rather than their sum. On a local/low-latency database the improvement can be modest; it grows when remote embeddings or pgvector retrieval are involved. Keep `CHAT_CONTEXT_WORKERS` sized with the SQLAlchemy connection pool and Gunicorn worker count so concurrent reads do not exhaust database connections.
 | `EMBEDDING_PROVIDER` | Optional | `local` by default, `openai`/OpenAI-compatible supported |
+| `EMBEDDING_DIMENSIONS` | Optional | Vector column dimensions; default `256` for local hash embeddings, use provider dimensions such as `1536` before migrating remote embeddings |
 | `EMBEDDING_API_KEY` | Required for remote embeddings | Embedding provider credential |
+| `PGVECTOR_INDEX_TYPE` | Optional | `hnsw` by default; set `ivfflat` for IVFFlat indexes |
+| `PGVECTOR_IVFFLAT_LISTS` | Optional | IVFFlat list count when `PGVECTOR_INDEX_TYPE=ivfflat` |
+| `PGVECTOR_HNSW_M` / `PGVECTOR_HNSW_EF_CONSTRUCTION` | Optional | HNSW index construction tuning |
 | `AI_REQUEST_TIMEOUT` | Optional | Provider request timeout |
 | `AI_MAX_OUTPUT_TOKENS` | Optional | Max output token setting passed to providers |
 
@@ -345,6 +392,43 @@ cd chatbot-simple
 alembic upgrade head
 ```
 
+For PostgreSQL document retrieval, install the `vector` extension in the database role or let the migration create it, then run Alembic with the same embedding dimensionality the app will use:
+
+```bash
+cd chatbot-simple
+set EMBEDDING_DIMENSIONS=256
+set PGVECTOR_INDEX_TYPE=hnsw
+alembic upgrade head
+```
+
+Use `EMBEDDING_DIMENSIONS=1536` before migration if existing or future embeddings come from a 1536-dimension provider. The pgvector migration adds `document_chunks.user_id`, backfills it from `documents`, creates `document_chunks.embedding_vector`, backfills existing JSON embeddings into pgvector when dimensions match, and builds an ANN index.
+
+### Retrieval benchmark
+
+To compare the old Python cosine scan with the pgvector-backed query on the same data:
+
+```bash
+cd chatbot-simple
+python scripts/benchmark_retrieval.py --user-id user-1 --query "retrieval policy" --top-k 5 --iterations 20
+```
+
+The script prints median/min/max latency for `legacy_python_scan` and the configured retriever. On PostgreSQL with `VECTOR_STORE=pgvector`, the second result is the indexed SQL path.
+
+### RAG quality evaluation
+
+The repository includes a dataset-driven evaluation framework for Recall@K, Precision@K, MRR, retrieval latency, citation correctness, and a lexical hallucination heuristic. It emits both JSON and Markdown reports and can either evaluate existing user-scoped documents or seed the included sample corpus.
+
+```bash
+cd chatbot-simple
+python scripts/evaluate_rag.py \
+  --dataset evaluation/datasets/rag_golden_sample.json \
+  --seed \
+  --database-url sqlite:///:memory: \
+  --output-dir evaluation/reports
+```
+
+See [`docs/RAG_EVALUATION.md`](docs/RAG_EVALUATION.md) for the golden-dataset schema, answer-file support, and production evaluation workflow. The checked-in sample report is at [`chatbot-simple/evaluation/reports/current-sample-quality.md`](chatbot-simple/evaluation/reports/current-sample-quality.md).
+
 ---
 
 ## Testing
@@ -400,6 +484,7 @@ For hosted production deployments, configure:
 
 - `APP_ENV=production`
 - PostgreSQL `DATABASE_URL`
+- PostgreSQL `vector` extension enabled
 - Redis `REDIS_URL`
 - `RATE_LIMIT_BACKEND=redis`
 - Non-default `SECRET_KEY`
@@ -436,6 +521,7 @@ Uploaded files are currently stored on local disk under `UPLOAD_STORAGE_DIR`. Th
 - Unsafe requests are checked against the current request origin.
 - Production rate limiting requires Redis so limits survive restarts and coordinate across workers.
 - Uploaded document source files are stored locally and can be retrieved only through authenticated user-scoped routes.
+- RAG embeddings are stored in PostgreSQL pgvector for production retrieval. The legacy JSON embedding column is retained as a migration/backfill and benchmark source.
 - RAG embeddings are local hash embeddings by default. If remote embeddings are enabled, document text is sent to the configured embedding provider.
 - Local uploaded-file storage is not a substitute for durable object storage in distributed production deployments.
 
@@ -446,6 +532,7 @@ Uploaded files are currently stored on local disk under `UPLOAD_STORAGE_DIR`. Th
 - The repository is licensed under the MIT License.
 - The landing app has a build script but no dedicated frontend test script.
 - Uploaded files use local filesystem storage.
+- pgvector uses a fixed embedding dimension per deployment. Changing embedding providers or dimensions requires a migration/reindex and usually document re-embedding.
 - The storage roadmap mentions trash, archive, and richer storage breakdown ideas that are not fully implemented.
 - Multi-user team workspaces, shared provider management, billing, and organization-level controls are not present.
 
