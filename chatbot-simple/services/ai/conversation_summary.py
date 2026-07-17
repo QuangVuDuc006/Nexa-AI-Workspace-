@@ -122,10 +122,10 @@ def summarize_conversation_now(db, user_id, conversation_id, router, provider_id
         db.rollback()
         logger.warning(
             "conversation summary update failed",
-            extra={"conversation_id": conversation_id, "user_id": user_id, "error": str(error)},
+            extra={"conversation_id": conversation_id, "user_id": user_id, "error_category": type(error).__name__},
             exc_info=True,
         )
-        return {"status": "failed", "error": str(error)}
+        return {"status": "failed", "error_category": type(error).__name__}
 
 
 def schedule_conversation_summary(

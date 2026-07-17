@@ -23,6 +23,11 @@ def main():
     parser.add_argument("--database-url", help="Override DATABASE_URL, useful for isolated local runs.")
     parser.add_argument("--output-dir", default="evaluation/reports", help="Directory for JSON and Markdown reports.")
     parser.add_argument("--report-name", help="Output report basename. Defaults to the dataset name.")
+    parser.add_argument(
+        "--include-source-excerpts",
+        action="store_true",
+        help="Include raw source excerpts in the generated report (disabled by default).",
+    )
     args = parser.parse_args()
 
     if args.database_url:
@@ -54,7 +59,15 @@ def main():
         if args.seed:
             seed_dataset_documents(db, dataset, settings, user_id)
             db.commit()
-        report = evaluate_dataset(db, settings, dataset, user_id, top_k=args.top_k, answers=load_answers(args.answers_json))
+        report = evaluate_dataset(
+            db,
+            settings,
+            dataset,
+            user_id,
+            top_k=args.top_k,
+            answers=load_answers(args.answers_json),
+            include_source_excerpts=args.include_source_excerpts,
+        )
         json_path, markdown_path = write_reports(
             report,
             args.output_dir,

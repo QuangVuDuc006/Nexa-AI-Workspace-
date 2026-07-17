@@ -10,7 +10,7 @@ from services.ai.errors import (
     RateLimitError,
     UpstreamAPIError,
 )
-from services.ai.providers.base import AIProvider, build_user_content
+from services.ai.providers.base import AIProvider
 
 
 class CohereProvider(AIProvider):
@@ -50,15 +50,22 @@ class CohereProvider(AIProvider):
         payload = self.request_json(f"{self.config.base_url.rstrip('/')}/v1/models")
         return payload.get("models", [])
 
+    def build_body(self, message, model, attachments):
+        messages, _image_attachments = self.prepare_messages(message, attachments)
+        return {
+            "model": model,
+            "messages": [
+                {"role": "system" if item["role"] == "developer" else item["role"], "content": item["content"]}
+                for item in messages
+            ],
+            "max_tokens": self.config.max_output_tokens,
+        }
+
     def generate_reply(self, message, model, attachments):
         data = self.request_json(
             f"{self.config.base_url.rstrip('/')}/v2/chat",
             "POST",
-            {
-                "model": model,
-                "messages": [{"role": "user", "content": build_user_content(message, attachments)}],
-                "max_tokens": self.config.max_output_tokens,
-            },
+            self.build_body(message, model, attachments),
             model,
         )
         reply = "".join(

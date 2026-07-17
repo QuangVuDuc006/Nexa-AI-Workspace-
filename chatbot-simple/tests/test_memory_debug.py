@@ -16,7 +16,7 @@ class FakeRouter:
         )
 
 
-def post_chat(client, token, conversation_id="conv-memory-debug"):
+def post_chat(client, token, conversation_id="conv-memory-debug", message="Remember this."):
     return client.post(
         "/api/chat",
         json={
@@ -24,7 +24,7 @@ def post_chat(client, token, conversation_id="conv-memory-debug"):
             "conversationTitle": "Memory debug",
             "userMessageId": f"{conversation_id}-user",
             "assistantMessageId": f"{conversation_id}-assistant",
-            "message": "Remember this.",
+            "message": message,
             "attachments": [],
         },
         headers={"X-CSRF-Token": token},
@@ -73,3 +73,22 @@ def test_memory_debug_logs_can_be_enabled(app_module, monkeypatch, caplog):
         "memory_debug chat resolved_conversation",
         "memory_debug chat assistant_persisted",
     ]
+
+
+def test_memory_debug_logs_do_not_include_raw_conversation_content(app_module, monkeypatch, caplog):
+    secret = "raw-user-message-should-not-appear-in-logs"
+    monkeypatch.setenv("NEXA_MEMORY_DEBUG", "true")
+    monkeypatch.setattr(app_module, "ProviderRouter", FakeRouter)
+    app = app_module.create_app()
+    app.config.update(TESTING=True)
+    caplog.set_level(logging.WARNING)
+
+    with app.test_client() as client:
+        token = login(client, uid="memory-debug-redaction")
+        response = post_chat(client, token, conversation_id="conv-memory-debug-redaction", message=secret)
+
+    assert response.status_code == 200
+    logged = "\n".join(
+        f"{record.getMessage()} {record.__dict__}" for record in memory_debug_records(caplog)
+    )
+    assert secret not in logged

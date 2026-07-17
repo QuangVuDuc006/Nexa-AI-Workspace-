@@ -1,7 +1,30 @@
 export function normalizeEscapedLatex(source) {
-    return String(source || "")
+    const normalized = String(source || "")
         .replace(/\\\\(?=[\[\]\(\)])/g, "\\")
         .replace(/\\\\(?=(?:begin|end|frac|dfrac|tfrac|sqrt|det|operatorname|lambda|mathbb|mathrm|mathbf|mathcal|text|times|cdot|neq|ne|leq?|geq?|approx|div|pm|mp|sum|prod|int|lim|infty|left|right|to|Rightarrow|Leftrightarrow|sin|cos|tan|log|ln)\b)/g, "\\");
+
+    return unwrapNonMathLatexDelimiters(normalized);
+}
+
+function unwrapNonMathLatexDelimiters(source) {
+    let result = String(source || "");
+
+    for (let pass = 0; pass < 2; pass += 1) {
+        const previous = result;
+        result = result
+            .replace(/\\\(([\s\S]*?)\\\)/g, (match, raw) => (
+                isLikelyMathContent(raw) ? match : raw.trim()
+            ))
+            .replace(/\\\[([\s\S]*?)\\\]/g, (match, raw) => (
+                isLikelyMathContent(raw) ? match : raw.trim()
+            ));
+
+        if (result === previous) {
+            break;
+        }
+    }
+
+    return result;
 }
 
 export function normalizeLatexSource(source) {
@@ -88,13 +111,45 @@ function isLikelyMathContent(raw) {
         return false;
     }
 
-    const latexCommand = /\\(?:begin|end|frac|dfrac|tfrac|sqrt|det|operatorname|lambda|alpha|beta|gamma|delta|theta|pi|sigma|mu|mathbb|mathrm|mathbf|mathcal|text|times|cdot|neq|ne|leq?|geq?|approx|div|pm|mp|sum|prod|int|lim|infty|left|right|to|Rightarrow|Leftrightarrow|sin|cos|tan|log|ln)\b/.test(text);
-    const unicodeMath = /[≠≤≥≈×÷±∓√∑∫∞→⇒⇔]/.test(text);
-    const equation = /(?:[A-Za-z0-9)\]}]|\\[a-zA-Z]+)\s*(?:=|≠|≤|≥|≈|<|>|\\ne|\\le|\\ge|\\approx)\s*(?:[A-Za-z0-9\\({\[])/.test(text);
-    const arithmetic = /(?:[A-Za-z0-9)\]}])\s*(?:[+\-*\/^_])\s*(?:[A-Za-z0-9\\({\[])/.test(text);
     const simpleAtom = /^(?:[A-Za-z]|[0-9]+(?:\.[0-9]+)?|\\[a-zA-Z]+)(?:\s*(?:[_^]\{?[A-Za-z0-9]+\}?))*$/.test(text);
 
-    return latexCommand || unicodeMath || equation || arithmetic || simpleAtom;
+    return simpleAtom || looksLikeStandaloneMathLine(text);
+}
+
+export function looksLikeStandaloneMathLine(line) {
+    const text = String(line || "").trim();
+
+    if (
+        !text ||
+        text.length > 220 ||
+        /^\d+[\).]\s+/.test(text) ||
+        /^(?:#{1,6}\s|>\s|[-*+]\s)/.test(text) ||
+        /(?:\*\*|__|~~|`)/.test(text) ||
+        /\\[\[\]()]/.test(text) ||
+        /[.!?。！？]\s*$/.test(text)
+    ) {
+        return false;
+    }
+
+    const latexCommand = /\\(?:begin|end|frac|dfrac|tfrac|sqrt|det|operatorname|lambda|alpha|beta|gamma|delta|theta|pi|sigma|mu|mathbb|mathrm|mathbf|mathcal|text|times|cdot|neq|ne|leq?|geq?|approx|div|pm|mp|sum|prod|int|lim|infty|left|right|to|Rightarrow|Leftrightarrow|sin|cos|tan|log|ln)\b/.test(text);
+
+    if (latexCommand) {
+        return true;
+    }
+
+    const letters = (text.match(/[a-zA-Z]/g) || []).length;
+    const words = text.match(/[a-zA-ZÀ-ỹ]{4,}/g) || [];
+    const equation = /(?:[A-Za-z0-9)\]}]|\\[a-zA-Z]+)\s*(?:=|≠|≤|≥|≈|<|>|\\ne|\\le|\\ge|\\approx)\s*(?:[A-Za-z0-9\\({\[])/.test(text);
+    const arrowRelation = /(?:[A-Za-z0-9)\]}])\s*(?:→|⇒|⇔)\s*(?:[A-Za-z0-9\\({\[])/.test(text);
+    const arithmetic = /(?:[A-Za-z0-9)\]}])\s*(?:[+\-*\/^_×÷±∓])\s*(?:[A-Za-z0-9\\({\[])/.test(text);
+    const unaryExpression = /^[√∑∫]\s*[A-Za-z0-9\\({\[]/.test(text);
+    const standaloneInfinity = /^[-+]?∞$/.test(text);
+
+    return (equation && words.length <= 1 && letters <= 24) ||
+        (arrowRelation && words.length === 0 && letters <= 18) ||
+        (arithmetic && words.length === 0 && letters <= 18) ||
+        unaryExpression ||
+        standaloneInfinity;
 }
 
 function getDelimitedMathSource(source, displayMode) {

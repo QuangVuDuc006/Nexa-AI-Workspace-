@@ -243,6 +243,7 @@ def test_cross_user_documents_chunks_and_rag_retrieval_are_isolated(client):
     token_b = login_b(client)
     list_docs = client.get("/api/documents")
     read_content = client.get(f"/api/documents/{document_id}/content")
+    read_preview = client.get(f"/api/documents/{document_id}/preview")
     search = client.post(
         "/api/documents/search",
         json={"query": SENTINEL, "top_k": 5},
@@ -255,6 +256,8 @@ def test_cross_user_documents_chunks_and_rag_retrieval_are_isolated(client):
     assert_no_user_a_data(list_docs)
     assert_status_is_hidden(read_content)
     assert_no_user_a_data(read_content)
+    assert_status_is_hidden(read_preview)
+    assert_no_user_a_data(read_preview)
     assert search.status_code == 200
     assert search.get_json()["chunks"] == []
     assert_no_user_a_data(search)
@@ -278,7 +281,7 @@ def test_cross_user_attachment_content_and_message_delete_are_isolated(app_modul
     app = app_module.create_app()
     app.config.update(TESTING=True)
 
-    image_data = base64.b64encode(b"phase4-private-image").decode("ascii")
+    image_data = base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"phase4-private-image").decode("ascii")
     with app.test_client() as client:
         token_a = login_a(client)
         chat = client.post(

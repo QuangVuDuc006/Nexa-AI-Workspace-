@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import json
 import re
 import unicodedata
 
@@ -8,7 +9,7 @@ from sqlalchemy import and_, select
 
 from services.database import Attachment, Conversation, Document, DocumentChunk, Message, db_session, utc_now
 from services.rag.embedding_service import EmbeddingError, EmbeddingService
-from services.rag.document_service import document_url
+from services.rag.document_service import document_preview_url, document_url
 from services.rag.vector_store import search_attached_document_chunks, search_relevant_chunks
 
 
@@ -343,15 +344,6 @@ def fetch_document_sweep_chunks(db, user_id, document_ids, per_document_limit=MA
     return results, diagnostics, document_stats
 
 
-def chunk_preview(text, max_length=220):
-    text = " ".join(str(text or "").split())
-
-    if len(text) <= max_length:
-        return text
-
-    return text[: max_length - 3].rstrip() + "..."
-
-
 def result_content(item):
     return str(item.get("content") if item.get("content") is not None else item["chunk"].content)
 
@@ -420,32 +412,24 @@ def retrieval_diagnostics(db, user_id, document_ids, results):
 def log_retrieval(message, top_k, mode, results, diagnostics):
     if not results:
         logger.warning(
-            "RAG retrieval returned no chunks query=%r top_k=%s mode=%s",
-            str(message or "")[:300],
+            "RAG retrieval returned no chunks top_k=%s mode=%s",
             top_k,
             mode,
         )
 
-    for item in results or []:
-        chunk = item["chunk"]
-        document = item["document"]
+    if results:
         logger.warning(
-            "RAG retrieval result query=%r top_k=%s mode=%s filename=%s chunk_index=%s page=%s score=%.4f preview=%r",
-            str(message or "")[:300],
-            top_k,
+            "RAG retrieval completed mode=%s top_k=%s chunk_count=%s",
             mode,
-            document.filename,
-            chunk.chunk_index,
-            chunk.page_number,
-            float(item["score"] or 0),
-            chunk_preview(result_content(item)),
+            top_k,
+            len(results),
+            extra={"document_ids": sorted({item["document"].id for item in results})},
         )
 
     for diagnostic in diagnostics or []:
         logger.warning(
-            "RAG retrieval diagnostic query=%r filename=%s issue=%s chunks=%s extracted_text_length=%s",
-            str(message or "")[:300],
-            diagnostic["filename"],
+            "RAG retrieval diagnostic document_id=%s issue=%s chunks=%s extracted_text_length=%s",
+            diagnostic["documentId"],
             diagnostic["issue"],
             diagnostic["chunkCount"],
             diagnostic["extractedTextLength"],
@@ -453,23 +437,25 @@ def log_retrieval(message, top_k, mode, results, diagnostics):
 
 
 def log_document_sweep(message, document_stats):
-    filenames = [stat["filename"] for stat in document_stats or []]
     logger.warning(
-        "RAG document sweep documents query=%r filenames=%s",
-        str(message or "")[:300],
-        filenames,
+        "RAG document sweep documents=%s",
+        len(document_stats or []),
     )
 
     for stat in document_stats or []:
         logger.warning(
-            "RAG document sweep document filename=%s chunk_count=%s selected_chunk_count=%s token_estimate=%s char_budget=%s selected_chars=%s",
-            stat["filename"],
+            "RAG document sweep document_id=%s chunk_count=%s selected_chunk_count=%s token_estimate=%s char_budget=%s selected_chars=%s",
+            stat["documentId"],
             stat["chunkCount"],
             stat["selectedCount"],
             stat["tokenEstimate"],
             stat.get("charBudget", 0),
             stat.get("selectedChars", 0),
         )
+
+
+def escape_untrusted_content(value):
+    return str(value or "").replace("BEGIN_UNTRUSTED_DOCUMENTS", "BEGIN_UNTRUSTED\u200b_DOCUMENTS").replace("END_UNTRUSTED_DOCUMENTS", "END_UNTRUSTED\u200b_DOCUMENTS")
 
 
 def format_context_result(results, diagnostics=None, group_by_document=False, markdown_document_headings=False):
@@ -481,14 +467,9 @@ def format_context_result(results, diagnostics=None, group_by_document=False, ma
 
     diagnostics = diagnostics or []
 
+    lines.append("BEGIN_UNTRUSTED_DOCUMENTS")
     if diagnostics:
-        lines.append("Document retrieval diagnostics:")
-
-        for diagnostic in diagnostics:
-            lines.append(
-                f"- {diagnostic['filename']}: {diagnostic['issue']} "
-                f"(chunks: {diagnostic['chunkCount']}, extracted text length: {diagnostic['extractedTextLength']})"
-            )
+        lines.append(json.dumps({"type": "retrieval_diagnostics", "items": [{"document_id": item["documentId"], "filename": item["filename"], "issue": item["issue"]} for item in diagnostics]}, ensure_ascii=False))
 
     for index, item in enumerate(results, start=1):
         chunk = item["chunk"]
@@ -506,6 +487,8 @@ def format_context_result(results, diagnostics=None, group_by_document=False, ma
             "label": label,
             "documentId": document.id,
             "document_id": document.id,
+            "chunkId": chunk.id,
+            "chunk_id": chunk.id,
             "filename": document.filename,
             "pageNumber": chunk.page_number,
             "page_number": chunk.page_number,
@@ -521,19 +504,26 @@ def format_context_result(results, diagnostics=None, group_by_document=False, ma
             "source_excerpt": chunk.source_excerpt,
             "source": source_summary(document, chunk),
             "url": document_url(document, chunk.page_number),
+            "previewUrl": document_preview_url(document, chunk.page_number),
+            "preview_url": document_preview_url(document, chunk.page_number),
             "score": item["score"],
         })
         if group_by_document and current_document_id != document.id:
             current_document_id = document.id
-            if markdown_document_headings:
-                lines.append(f"### {document.filename}")
-            else:
-                lines.append(f"Document context for {document.filename}:")
-
         content = result_content(item)
-        lines.append(f"{label}\n{content}")
+        lines.append(json.dumps({
+            "document_id": document.id,
+            "chunk_id": chunk.id,
+            "filename": document.filename,
+            "citation_id": str(index),
+            "citation_label": label,
+            "content": escape_untrusted_content(content),
+        }, ensure_ascii=False))
         chunks.append({
             "documentId": document.id,
+            "document_id": document.id,
+            "chunkId": chunk.id,
+            "chunk_id": chunk.id,
             "filename": document.filename,
             "pageNumber": chunk.page_number,
             "page_number": chunk.page_number,
@@ -548,11 +538,14 @@ def format_context_result(results, diagnostics=None, group_by_document=False, ma
             "sourceExcerpt": chunk.source_excerpt,
             "source_excerpt": chunk.source_excerpt,
             "url": document_url(document, chunk.page_number),
+            "previewUrl": document_preview_url(document, chunk.page_number),
+            "preview_url": document_preview_url(document, chunk.page_number),
             "score": item["score"],
             "content": content,
         })
 
-    context_text = "\n\n".join(lines)
+    lines.append("END_UNTRUSTED_DOCUMENTS")
+    context_text = "\n".join(lines)
 
     return {
         "context_text": context_text,
@@ -596,17 +589,13 @@ def build_rag_context(user_id, user_message, *, db=None, settings=None, top_k=No
         if not scoped_document_ids and looks_like_multi_document_summary_request(message):
             scoped_document_ids = list_user_document_ids(db, user_id)
             logger.warning(
-                "RAG all-user-document fallback query=%r user_document_count=%s user_document_ids=%s",
-                message[:300],
+                "RAG all-user-document fallback user_document_count=%s",
                 len(scoped_document_ids),
-                scoped_document_ids,
             )
         logger.warning(
-            "RAG scoped documents query=%r request_document_count=%s scoped_document_count=%s scoped_document_ids=%s",
-            message[:300],
+            "RAG scoped documents request_document_count=%s scoped_document_count=%s",
             len(request_document_ids),
             len(scoped_document_ids),
-            scoped_document_ids,
         )
 
         if scoped_document_ids and is_multi_document_summary_request(message, scoped_document_ids):
@@ -636,6 +625,13 @@ def build_rag_context(user_id, user_message, *, db=None, settings=None, top_k=No
         embedding_service = EmbeddingService.from_settings(settings) if settings else EmbeddingService()
         query_embedding = embedding_service.create_embedding(message)
         diagnostics = []
+        ranking_options = {
+            "query_text": message,
+            "retrieval_mode": getattr(settings, "rag_retrieval_mode", "vector"),
+            "candidate_k": getattr(settings, "rag_candidate_k", resolved_top_k),
+            "semantic_weight": getattr(settings, "rag_hybrid_semantic_weight", 0.65),
+            "min_relevance_score": getattr(settings, "rag_min_relevance_score", 0.0),
+        }
 
         if scoped_document_ids:
             per_document_limit, max_total, min_per_document, retrieval_mode = retrieval_limits(
@@ -651,11 +647,12 @@ def build_rag_context(user_id, user_message, *, db=None, settings=None, top_k=No
                 per_document_limit=per_document_limit,
                 max_total=max_total,
                 min_per_document=min_per_document,
+                **ranking_options,
             )
             diagnostics = retrieval_diagnostics(db, user_id, scoped_document_ids, results)
         else:
             retrieval_mode = "global"
-            results = search_relevant_chunks(db, user_id, query_embedding, resolved_top_k)
+            results = search_relevant_chunks(db, user_id, query_embedding, resolved_top_k, **ranking_options)
 
         log_retrieval(message, resolved_top_k, retrieval_mode, results, diagnostics)
         return format_context_result(
@@ -664,10 +661,10 @@ def build_rag_context(user_id, user_message, *, db=None, settings=None, top_k=No
             group_by_document=retrieval_mode in {"multi_document_summary", "attached_documents"},
         )
     except EmbeddingError as error:
-        logger.warning("RAG embedding unavailable", extra={"user_id": user_id, "error": str(error)})
+        logger.warning("RAG embedding unavailable", extra={"error_category": type(error).__name__})
         return empty_context()
     except Exception as error:
-        logger.warning("RAG retrieval unavailable", extra={"user_id": user_id, "error": str(error)})
+        logger.warning("RAG retrieval unavailable", extra={"error_category": type(error).__name__})
         return empty_context()
     finally:
         if owns_session:

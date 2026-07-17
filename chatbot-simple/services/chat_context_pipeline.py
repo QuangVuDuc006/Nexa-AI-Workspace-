@@ -9,7 +9,7 @@ from time import perf_counter
 
 from sqlalchemy import update
 
-from services.ai.context_builder import build_conversation_context, load_conversation_history
+from services.ai.context_builder import build_conversation_context, build_conversation_messages, load_conversation_history
 from services.database import Document, SessionLocal, db_session, utc_now
 from services.memory_service import get_memory_context, maybe_run_auto_memory
 from services.rag.rag_context_builder import build_rag_context
@@ -102,6 +102,16 @@ def compose_loaded_context(
 ):
     mark_retrieved_documents_used(db, user_id, rag_context)
     return {
+        "messages": build_conversation_messages(
+            conversation_id,
+            user_message,
+            db=db,
+            user_id=user_id,
+            rag_context_text=(rag_context or {}).get("context_text", ""),
+            history_context=history_context,
+            memory_context=memory_context,
+        ),
+        # Kept for internal compatibility with existing context-size diagnostics; providers receive messages above.
         "context_message": build_conversation_context(
             conversation_id,
             user_message,
@@ -155,7 +165,6 @@ def build_chat_context(
         "chat context prepared",
         extra={
             "conversation_id": conversation_id,
-            "user_id": user_id,
             "duration_ms": round((perf_counter() - started_at) * 1000, 2),
             "rag_chunk_count": len(rag_context.get("chunks", [])),
         },
@@ -195,6 +204,9 @@ def schedule_auto_memory(user_id):
         try:
             _with_session(maybe_run_auto_memory, user_id)
         except Exception as error:  # pragma: no cover - defensive background logging
-            logger.warning("automatic memory update failed", extra={"user_id": user_id, "error": str(error)})
+            logger.warning(
+                "automatic memory update failed",
+                extra={"user_id": user_id, "error_category": type(error).__name__},
+            )
 
     _background_executor.submit(worker)

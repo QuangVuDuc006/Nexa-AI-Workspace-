@@ -12,7 +12,7 @@ from services.ai.errors import (
     RateLimitError,
     UpstreamAPIError,
 )
-from services.ai.providers.base import AIProvider, build_user_content, split_attachments
+from services.ai.providers.base import AIProvider
 
 
 class GeminiProvider(AIProvider):
@@ -71,25 +71,30 @@ class GeminiProvider(AIProvider):
         return self.normalize_model_name(super().resolve_model(requested_model))
 
     def build_body(self, message, attachments):
-        text_content = build_user_content(message, attachments)
-        _text_attachments, image_attachments = split_attachments(attachments)
-        parts = [{"text": text_content}]
+        messages, image_attachments = self.prepare_messages(message, attachments)
+        system_parts = [item["content"] for item in messages if item["role"] in {"system", "developer"}]
+        contents = []
+        user_indexes = [index for index, item in enumerate(messages) if item["role"] == "user"]
+        final_user_index = user_indexes[-1] if user_indexes else -1
+        for index, item in enumerate(messages):
+            if item["role"] in {"system", "developer"}:
+                continue
+            parts = [{"text": item["content"]}]
+            if index == final_user_index:
+                for attachment in image_attachments:
+                    _header, encoded_data = attachment["data_url"].split(";base64,", 1)
+                    parts.append({"inlineData": {"mimeType": attachment["mime_type"], "data": encoded_data}})
+            contents.append({"role": "model" if item["role"] == "assistant" else "user", "parts": parts})
 
-        for attachment in image_attachments:
-            _header, encoded_data = attachment["data_url"].split(";base64,", 1)
-            parts.append({
-                "inlineData": {
-                    "mimeType": attachment["mime_type"],
-                    "data": encoded_data,
-                },
-            })
-
-        return {
-            "contents": [{"role": "user", "parts": parts}],
+        body = {
+            "contents": contents,
             "generationConfig": {
                 "maxOutputTokens": self.config.max_output_tokens,
             },
         }
+        if system_parts:
+            body["systemInstruction"] = {"parts": [{"text": "\n\n".join(system_parts)}]}
+        return body
 
     def extract_text(self, payload):
         try:

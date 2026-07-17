@@ -4,11 +4,17 @@ from services.auth import login_required
 from services.database import db_session
 from services.http import error_response
 from services.persistence import get_attachment_for_user
-from services.rag.document_service import create_document_with_chunks, serialize_document
+from services.rag.document_service import cleanup_document_source_file, create_document_with_chunks, serialize_document
 from services.rag.embedding_service import EmbeddingError
 from services.security import client_ip, csrf_protect, rate_limit
-from services.storage_safety import StorageQuotaError, ensure_document_quota, safe_local_path, sync_user_storage_usage
-from services.uploads import UploadError, process_uploaded_file
+from services.storage_safety import (
+    StorageQuotaError,
+    finalize_document_quota_reservation,
+    release_document_quota_reservation,
+    reserve_document_quota,
+    safe_local_path,
+)
+from services.uploads import UploadError, process_uploaded_payload, read_uploaded_file
 
 from .common import db_user
 
@@ -27,20 +33,23 @@ def create_upload_blueprint(deps):
             return error_response(400, "missing_file", "Upload a file.")
 
         try:
-            attachment = process_uploaded_file(request.files["file"], deps.settings)
+            raw_upload = read_uploaded_file(request.files["file"], deps.settings)
         except UploadError as error:
             current_app.logger.warning("Upload failed", extra={"code": error.code, "ip": client_ip()})
             return error_response(error.status_code, error.code, str(error))
 
-        source_bytes = attachment.pop("_source_bytes", None)
-        pages = attachment.pop("_pages", None)
-
-        if deps.settings.rag_enabled and attachment.get("kind") == "text":
+        reservation = None
+        document = None
+        if deps.settings.rag_enabled and raw_upload.get("kind") == "text":
             db = db_session()
             user = db_user(db)
 
             try:
-                ensure_document_quota(db, user.id, deps.settings, len(source_bytes or b""))
+                reservation = reserve_document_quota(db, user.id, deps.settings, raw_upload["size"])
+                db.commit()
+                attachment = process_uploaded_payload(raw_upload, deps.settings)
+                source_bytes = attachment.pop("_source_bytes", None)
+                pages = attachment.pop("_pages", None)
                 document, chunks = create_document_with_chunks(
                     db,
                     user.id,
@@ -50,17 +59,39 @@ def create_upload_blueprint(deps):
                     deps.settings,
                     source_bytes=source_bytes,
                 )
-                sync_user_storage_usage(db, user, deps.settings)
+                finalize_document_quota_reservation(db, user.id, deps.settings, reservation)
                 db.commit()
                 attachment["documentId"] = document.id
                 attachment["document_id"] = document.id
                 attachment["document"] = serialize_document(document, len(chunks))
             except StorageQuotaError as error:
                 db.rollback()
+                cleanup_document_source_file(document, deps.settings)
+                if reservation and not reservation.released:
+                    release_document_quota_reservation(db, reservation)
+                    db.commit()
                 return error_response(403, "upload_quota_exceeded", str(error))
+            except UploadError as error:
+                db.rollback()
+                cleanup_document_source_file(document, deps.settings)
+                if reservation and not reservation.released:
+                    release_document_quota_reservation(db, reservation)
+                    db.commit()
+                return error_response(error.status_code, error.code, str(error))
             except (EmbeddingError, ValueError) as error:
                 db.rollback()
-                current_app.logger.warning("Legacy upload RAG indexing skipped", extra={"error": str(error)})
+                cleanup_document_source_file(document, deps.settings)
+                if reservation and not reservation.released:
+                    release_document_quota_reservation(db, reservation)
+                    db.commit()
+                current_app.logger.warning("Legacy upload RAG indexing failed", extra={"error_category": type(error).__name__})
+                return error_response(502 if isinstance(error, EmbeddingError) else 422, "embedding_failed" if isinstance(error, EmbeddingError) else "invalid_document", "Document indexing could not be completed. Please try again.")
+        else:
+            try:
+                attachment = process_uploaded_payload(raw_upload, deps.settings)
+            except UploadError as error:
+                current_app.logger.warning("Upload failed", extra={"code": error.code, "ip": client_ip()})
+                return error_response(error.status_code, error.code, str(error))
 
         return jsonify({"attachment": attachment})
 
@@ -80,6 +111,14 @@ def create_upload_blueprint(deps):
         if not path or not path.exists():
             return error_response(404, "not_found", "Attachment content is unavailable.")
 
-        return send_file(path, mimetype=attachment.mime_type, max_age=300)
+        response = send_file(
+            path,
+            mimetype=attachment.mime_type,
+            as_attachment=True,
+            download_name=attachment.name,
+            max_age=300,
+        )
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        return response
 
     return bp

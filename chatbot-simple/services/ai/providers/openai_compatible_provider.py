@@ -11,7 +11,7 @@ from services.ai.errors import (
     RateLimitError,
     UpstreamAPIError,
 )
-from services.ai.providers.base import AIProvider, build_user_content, split_attachments
+from services.ai.providers.base import AIProvider
 
 
 class OpenAICompatibleProvider(AIProvider):
@@ -86,30 +86,28 @@ class OpenAICompatibleProvider(AIProvider):
         return models
 
     def build_chat_body(self, message, model, attachments, stream=False):
-        user_content = build_user_content(message, attachments)
-        _text_attachments, image_attachments = split_attachments(attachments)
-        message_content = user_content
+        messages, image_attachments = self.prepare_messages(message, attachments)
+        native_messages = []
+        developer_supported = self.provider_id == "openai"
 
-        if image_attachments:
-            message_content = [{"type": "text", "text": user_content}]
-
-            for attachment in image_attachments:
-                message_content.append({
-                    "type": "image_url",
-                    "image_url": {
-                        "url": attachment["data_url"],
-                    },
-                })
+        for index, item in enumerate(messages):
+            role = item["role"]
+            if role == "developer" and not developer_supported:
+                role = "system"
+            content = item["content"]
+            if image_attachments and index == len(messages) - 1 and role == "user":
+                content = [{"type": "text", "text": content}]
+                for attachment in image_attachments:
+                    content.append({
+                        "type": "image_url",
+                        "image_url": {"url": attachment["data_url"]},
+                    })
+            native_messages.append({"role": role, "content": content})
 
         body = {
             "model": model,
             "stream": stream,
-            "messages": [
-                {
-                    "role": "user",
-                    "content": message_content,
-                },
-            ],
+            "messages": native_messages,
         }
         if self.config.max_output_tokens:
             token_limit_key = "max_completion_tokens" if self.uses_completion_token_limit(model) else "max_tokens"

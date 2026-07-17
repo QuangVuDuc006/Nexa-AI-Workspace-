@@ -1,6 +1,7 @@
 import { createApiClient } from "./js/api.js";
 import {
     findMathToken,
+    looksLikeStandaloneMathLine,
     normalizeEscapedLatex,
     normalizeLatexSource,
     renderKatexMathInElement,
@@ -155,6 +156,13 @@ document.addEventListener("DOMContentLoaded", () => {
         imagePreviewDialog: document.querySelector(".image-preview-dialog"),
         imagePreviewCloseButton: document.querySelector(".image-preview-close-button"),
         imagePreviewLarge: document.querySelector(".image-preview-large"),
+        documentPreviewDialog: document.querySelector(".document-preview-dialog"),
+        documentPreviewCloseButton: document.querySelector(".document-preview-close-button"),
+        documentPreviewTitle: document.querySelector("#documentPreviewTitle"),
+        documentPreviewExcerpt: document.querySelector("#documentPreviewExcerpt"),
+        documentPreviewDownload: document.querySelector(".document-preview-download"),
+        documentPreviewFrame: document.querySelector(".document-preview-frame"),
+        documentPreviewStatus: document.querySelector(".document-preview-status"),
         clearHistoryButton: document.querySelector(".clear-history-button"),
         toastRegion: document.querySelector(".toast-region"),
     };
@@ -201,6 +209,7 @@ document.addEventListener("DOMContentLoaded", () => {
     let isSending = false;
     let isProcessingAttachment = false;
     let providerActivationRequestId = 0;
+    let documentPreviewRequestId = 0;
     let abortController = null;
     let currentAssistantId = null;
     let copiedMessageId = null;
@@ -1742,41 +1751,6 @@ document.addEventListener("DOMContentLoaded", () => {
         });
     }
 
-    function hasMathOperator(source) {
-        return /\\(begin|frac|sqrt|sum|int|det|mathbb|times|cdot|neq|ne|leq?|geq?|approx|div|pm|mp|to|Rightarrow|Leftrightarrow)\b/.test(source) ||
-            /[≠≤≥≈=<>×÷±∓√∑∫∞^_]/.test(source);
-    }
-
-    function looksLikeStandaloneMathLine(line) {
-        const text = String(line || "").trim();
-
-        if (
-            !text ||
-            text.length > 220 ||
-            /^\d+[\).]\s+/.test(text) ||
-            /^\\[\[(][\s\S]*\\[\])]$/.test(text) ||
-            /[.!?。！？]\s*$/.test(text)
-        ) {
-            return false;
-        }
-
-        if (!hasMathOperator(text)) {
-            return false;
-        }
-
-        if (/\\begin\{(?:pmatrix|matrix|bmatrix|vmatrix|align|array|cases|split)\}/.test(text)) {
-            return true;
-        }
-
-        const letters = (text.match(/[a-zA-Z]/g) || []).length;
-        const mathSymbols = (text.match(/[=<>≠≤≥≈+\-*\/×÷^_]/g) || []).length;
-        const words = text.match(/[a-zA-ZÀ-ỹ]{4,}/g) || [];
-        const hasEquation = /(?:[A-Za-z0-9)\]}]|\\\})\s*(?:=|≠|≤|≥|≈|<|>|\\ne|\\le|\\ge|\\approx)\s*(?:[A-Za-z0-9\\({\[])/.test(text);
-        const isMostlySymbols = mathSymbols >= 1 && words.length <= 2 && letters <= 18;
-
-        return hasEquation || isMostlySymbols;
-    }
-
     function normalizeStandaloneMathLines(source) {
         return String(source || "")
             .split(/(\r?\n)/)
@@ -1823,134 +1797,11 @@ document.addEventListener("DOMContentLoaded", () => {
 
                 const protectedBareMath = protectBareBracketMathBlocks(part);
                 return restoreBareBracketMathBlocks(
-                    normalizeStandaloneMathLines(normalizePlainMath(protectedBareMath.text)),
+                    normalizeStandaloneMathLines(protectedBareMath.text),
                     protectedBareMath.tokens
                 );
             }).join("");
         }).join("");
-    }
-
-    function normalizePlainMath(text) {
-        let result = "";
-        let i = 0;
-
-        const patterns = [
-            { name: "env", regex: /^\\begin\{([a-zA-Z]+)\}[\s\S]*?\\end\{\1\}/ },
-            { name: "text", regex: /^\\text\{[^\}]*\}/ },
-            { name: "command", regex: /^\\[a-zA-Z]+/ },
-            { name: "braces", regex: /^\{[^\}]*\}/ },
-            { name: "shortWord", regex: /^[a-zA-Z]{1,3}/ },
-            { name: "number", regex: /^\d+/ },
-            { name: "symbol", regex: /^[\+\-\*\/=\<\>\(\)\[\]\.,;\!\?&\|_^\'\"~′≠≤≥≈×÷±∓√∑∫∞−→⇒⇔]+/ },
-            { name: "space", regex: /^[ \t\r\n](?!\r?\n)/ }
-        ];
-
-        const COMMON_TEXT_WORDS = new Set([
-            "khi", "thì", "và", "cho", "với", "nếu", "của", "là", "có", "tìm", "tính", "nên", "chỉ",
-            "một", "hai", "ba", "như", "các", "nó", "qua", "tại", "mọi", "mỗi", "bởi", "về", "ra", "vào", "lên", "này",
-            "for", "let", "and", "the", "with", "then", "are", "is", "a", "an", "in", "on", "at", "by", "to", "of", "or", "but", "not", "if", "has", "its", "any", "all"
-        ]);
-
-        function isCommonTextWord(word) {
-            if (word === word.toUpperCase() && /[a-zA-Z]/.test(word)) {
-                return false;
-            }
-            return COMMON_TEXT_WORDS.has(word.toLowerCase());
-        }
-
-        while (i < text.length) {
-            let index = i;
-            const tokens = [];
-
-            while (index < text.length) {
-                let matched = false;
-                const remaining = text.slice(index);
-                for (const p of patterns) {
-                    const match = remaining.match(p.regex);
-                    if (match) {
-                        if (p.name === "shortWord") {
-                            const nextChar = remaining[match[0].length] || "";
-                            if (/^[a-zA-Z\u00C0-\u1EF9]/.test(nextChar)) {
-                                continue;
-                            }
-                        }
-                        tokens.push({
-                            type: p.name,
-                            value: match[0]
-                        });
-                        index += match[0].length;
-                        matched = true;
-                        break;
-                    }
-                }
-                if (!matched) {
-                    break;
-                }
-            }
-
-            if (tokens.length > 0) {
-                let startIndex = 0;
-                let endIndex = tokens.length;
-
-                while (startIndex < endIndex && tokens[startIndex].type === "space") {
-                    startIndex++;
-                }
-
-                while (startIndex + 1 < endIndex && tokens[startIndex].type === "shortWord" && isCommonTextWord(tokens[startIndex].value) && tokens[startIndex + 1].type === "space") {
-                    startIndex += 2;
-                }
-
-                while (endIndex > startIndex && tokens[endIndex - 1].type === "space") {
-                    endIndex--;
-                }
-
-                while (endIndex - 2 >= startIndex && tokens[endIndex - 1].type === "shortWord" && isCommonTextWord(tokens[endIndex - 1].value) && tokens[endIndex - 2].type === "space") {
-                    endIndex -= 2;
-                }
-
-                while (endIndex > startIndex && tokens[endIndex - 1].type === "symbol" && /^[.,;:!?]$/.test(tokens[endIndex - 1].value)) {
-                    endIndex--;
-                }
-
-                if (startIndex < endIndex) {
-                    const leadingString = tokens.slice(0, startIndex).map(t => t.value).join("");
-                    const mathString = tokens.slice(startIndex, endIndex).map(t => t.value).join("");
-                    const trailingString = tokens.slice(endIndex).map(t => t.value).join("");
-
-                    const hasTrigger = /\\(begin|frac|sqrt|sum|int|det|mathbb|times|cdot|neq|ne|leq?|geq?|approx|div|pm|mp)\b/.test(mathString) ||
-                                        /\\(begin|frac|sqrt|sum|int|det|mathbb|times|cdot|neq|ne|leq?|geq?|approx|div|pm|mp)/.test(mathString) ||
-                                        /[≠≤≥≈×÷±∓√∑∫∞^_]/.test(mathString) ||
-                                        looksLikeStandaloneMathLine(mathString);
-
-                    if (hasTrigger && mathString.trim().length > 0) {
-                        const isBlock = /\\begin\{(pmatrix|matrix|bmatrix|vmatrix|align|array|cases|split)\}/.test(mathString) ||
-                                        /\\\\/.test(mathString) ||
-                                        mathString.includes("\n") ||
-                                        mathString.length > 50;
-
-                        result += leadingString;
-                        if (isBlock) {
-                            result += `\\[ ${normalizeLatexSource(mathString.trim())} \\]`;
-                        } else {
-                            result += `\\( ${normalizeLatexSource(mathString.trim())} \\)`;
-                        }
-                        result += trailingString;
-                        i = index;
-                    } else {
-                        result += tokens[0].value;
-                        i += tokens[0].value.length;
-                    }
-                } else {
-                    result += tokens[0].value;
-                    i += tokens[0].value.length;
-                }
-            } else {
-                result += text[i];
-                i++;
-            }
-        }
-
-        return result;
     }
 
     function buildSanitizedMarkdownContent(text) {
@@ -2498,6 +2349,9 @@ document.addEventListener("DOMContentLoaded", () => {
                     });
                     assistantMessage.provider = event.provider || assistantMessage.provider || null;
                     assistantMessage.model = event.model || assistantMessage.model || null;
+                    if (typeof event.reply === "string") {
+                        assistantMessage.text = event.reply;
+                    }
                     assistantMessage.citations = Array.isArray(event.citations) ? event.citations : assistantMessage.citations || [];
                     assistantMessage.isLoading = false;
                     finalizeStreamingRender(assistantMessage, { forceScroll: true });
@@ -2900,6 +2754,138 @@ document.addEventListener("DOMContentLoaded", () => {
         clearImagePreview(els.imagePreviewLarge);
     }
 
+    function safeDocumentEndpointUrl(value, endpoint) {
+        try {
+            const url = new URL(String(value || ""), window.location.origin);
+            const pathPattern = new RegExp(`^/api/documents/[^/]+/${endpoint}$`);
+
+            if (url.origin !== window.location.origin || !pathPattern.test(url.pathname)) {
+                return "";
+            }
+
+            return url.href;
+        } catch (_error) {
+            return "";
+        }
+    }
+
+    function clearDocumentPreview() {
+        documentPreviewRequestId += 1;
+        els.documentPreviewFrame?.removeAttribute("src");
+        if (els.documentPreviewFrame) {
+            els.documentPreviewFrame.hidden = false;
+        }
+
+        if (els.documentPreviewStatus) {
+            els.documentPreviewStatus.hidden = true;
+            els.documentPreviewStatus.textContent = "";
+            els.documentPreviewStatus.dataset.errorCode = "";
+            els.documentPreviewStatus.classList.remove("is-error");
+        }
+
+        if (els.documentPreviewTitle) {
+            els.documentPreviewTitle.textContent = "PDF preview";
+        }
+
+        if (els.documentPreviewExcerpt) {
+            els.documentPreviewExcerpt.textContent = "";
+        }
+
+        if (els.documentPreviewDownload) {
+            els.documentPreviewDownload.removeAttribute("href");
+            els.documentPreviewDownload.hidden = true;
+        }
+    }
+
+    function setDocumentPreviewStatus(message, errorCode = "") {
+        const hasMessage = Boolean(message);
+
+        if (els.documentPreviewFrame) {
+            els.documentPreviewFrame.hidden = hasMessage;
+        }
+        if (els.documentPreviewStatus) {
+            els.documentPreviewStatus.hidden = !hasMessage;
+            els.documentPreviewStatus.textContent = message || "";
+            els.documentPreviewStatus.dataset.errorCode = errorCode;
+            els.documentPreviewStatus.classList.toggle("is-error", Boolean(errorCode));
+        }
+    }
+
+    async function openDocumentPreview(button) {
+        const previewUrl = safeDocumentEndpointUrl(button?.dataset.previewUrl, "preview");
+        const downloadUrl = safeDocumentEndpointUrl(button?.dataset.downloadUrl, "content");
+
+        if (!previewUrl) {
+            showToast("This citation does not have a PDF preview.", "error");
+            return;
+        }
+
+        closeAllDialogs();
+        const requestId = ++documentPreviewRequestId;
+
+        if (els.documentPreviewTitle) {
+            els.documentPreviewTitle.textContent = button.dataset.citationTitle || "PDF preview";
+        }
+
+        if (els.documentPreviewExcerpt) {
+            els.documentPreviewExcerpt.textContent = button.dataset.citationExcerpt || "";
+        }
+
+        if (els.documentPreviewDownload) {
+            els.documentPreviewDownload.hidden = !downloadUrl;
+
+            if (downloadUrl) {
+                els.documentPreviewDownload.href = downloadUrl;
+            }
+        }
+
+        setDocumentPreviewStatus("Checking PDF preview…");
+        openDialogElement(els.documentPreviewDialog, els.documentPreviewCloseButton);
+
+        try {
+            const response = await fetch(previewUrl, {
+                method: "HEAD",
+                credentials: "same-origin",
+                headers: { Accept: "application/pdf" },
+            });
+
+            if (requestId !== documentPreviewRequestId) {
+                return;
+            }
+            if (!response.ok) {
+                const errorCode = response.headers.get("X-Document-Preview-Error-Code") || "preview_failed";
+                const message = response.headers.get("X-Document-Preview-Error-Message") ||
+                    `PDF preview failed with HTTP ${response.status}.`;
+                setDocumentPreviewStatus(message, errorCode);
+                showToast(message, "error");
+                return;
+            }
+            if (!String(response.headers.get("Content-Type") || "").toLowerCase().startsWith("application/pdf")) {
+                const message = "The preview endpoint did not return a PDF document.";
+                setDocumentPreviewStatus(message, "preview_invalid_response");
+                showToast(message, "error");
+                return;
+            }
+
+            setDocumentPreviewStatus("");
+            if (els.documentPreviewFrame) {
+                els.documentPreviewFrame.src = previewUrl;
+            }
+        } catch (_error) {
+            if (requestId !== documentPreviewRequestId) {
+                return;
+            }
+            const message = "PDF preview could not be loaded. You can still download the source file.";
+            setDocumentPreviewStatus(message, "preview_request_failed");
+            showToast(message, "error");
+        }
+    }
+
+    function closeDocumentPreview() {
+        closeDialog(els.documentPreviewDialog);
+        clearDocumentPreview();
+    }
+
     function openDialog(dialog, focusTarget = null) {
         closeAllDialogs();
         openDialogElement(dialog, focusTarget);
@@ -2917,8 +2903,10 @@ document.addEventListener("DOMContentLoaded", () => {
             els.renameDialog,
             els.confirmDialog,
             els.imagePreviewDialog,
+            els.documentPreviewDialog,
         ].forEach((dialog) => closeDialog(dialog));
         clearImagePreview(els.imagePreviewLarge);
+        clearDocumentPreview();
         confirmCallback = null;
     }
 
@@ -3345,6 +3333,7 @@ document.addEventListener("DOMContentLoaded", () => {
             }
         });
         els.imagePreviewCloseButton?.addEventListener("click", closeImagePreview);
+        els.documentPreviewCloseButton?.addEventListener("click", closeDocumentPreview);
         els.themeToggleButton.addEventListener("click", cycleTheme);
         document.querySelectorAll("[data-theme-option]").forEach((button) => {
             button.addEventListener("click", () => setThemePreference(button.dataset.themeOption));
@@ -3497,6 +3486,14 @@ document.addEventListener("DOMContentLoaded", () => {
         });
 
         els.chatThread.addEventListener("click", (event) => {
+            const documentPreviewButton = event.target.closest("[data-action='open-document-preview']");
+
+            if (documentPreviewButton) {
+                event.preventDefault();
+                openDocumentPreview(documentPreviewButton);
+                return;
+            }
+
             const suggestionButton = event.target.closest("[data-action='use-suggestion']");
 
             if (suggestionButton) {
@@ -3628,6 +3625,8 @@ document.addEventListener("DOMContentLoaded", () => {
             if (event.target.classList.contains("dialog-layer")) {
                 if (event.target === els.imagePreviewDialog) {
                     closeImagePreview();
+                } else if (event.target === els.documentPreviewDialog) {
+                    closeDocumentPreview();
                 } else {
                     closeDialog(event.target);
                 }

@@ -32,15 +32,24 @@ def validate_dataset(dataset, source="dataset"):
             raise GoldenDatasetError("Each evaluation case must be an object.")
 
         case_id = str(case.get("id") or "").strip()
-        query = str(case.get("query") or "").strip()
-        targets = case.get("relevant_chunks")
+        query = str(case.get("query") or case.get("question") or "").strip()
+        answerable = bool(case.get("answerable", True))
+        targets = case.get("relevant_chunks", case.get("expected_chunk_ids", []))
 
         if not case_id or not query:
             raise GoldenDatasetError("Each evaluation case needs non-empty id and query fields.")
         if case_id in seen_case_ids:
             raise GoldenDatasetError(f"Duplicate evaluation case id '{case_id}'.")
-        if not isinstance(targets, list) or not targets or not all(target_key(target) for target in targets):
+        if not isinstance(targets, list):
+            raise GoldenDatasetError(f"Case '{case_id}' relevant_chunks must be a list.")
+        if answerable and (not targets or not all(target_key(target) for target in targets)):
             raise GoldenDatasetError(f"Case '{case_id}' needs relevant_chunks with document_id and optional chunk_index.")
+        if not answerable and targets:
+            raise GoldenDatasetError(f"Negative case '{case_id}' must not define relevant_chunks.")
+
+        case["query"] = query
+        case["answerable"] = answerable
+        case["relevant_chunks"] = targets
 
         seen_case_ids.add(case_id)
 

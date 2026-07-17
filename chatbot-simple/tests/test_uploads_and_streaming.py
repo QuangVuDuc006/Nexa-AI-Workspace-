@@ -1,9 +1,13 @@
 from types import SimpleNamespace
 from io import BytesIO
 from pathlib import Path
+import zipfile
+
+import pytest
 
 from conftest import login
 from services.database import Document, db_session
+from services.uploads import read_uploaded_file
 
 
 def test_upload_accepts_text_and_rejects_unknown(client):
@@ -27,6 +31,115 @@ def test_upload_accepts_text_and_rejects_unknown(client):
 
     assert bad_response.status_code == 422
     assert bad_response.get_json()["code"] == "unsupported_file"
+
+
+def test_upload_uses_server_verified_content_not_client_mime(client):
+    token = login(client)
+    accepted = client.post(
+        "/api/uploads",
+        data={"file": (BytesIO(b"server verified text"), "notes.txt", "application/pdf")},
+        content_type="multipart/form-data",
+        headers={"X-CSRF-Token": token},
+    )
+    disguised_pdf = client.post(
+        "/api/uploads",
+        data={"file": (BytesIO(b"<script>alert('xss')</script>"), "report.pdf", "application/pdf")},
+        content_type="multipart/form-data",
+        headers={"X-CSRF-Token": token},
+    )
+
+    assert accepted.status_code == 200
+    assert accepted.get_json()["attachment"]["mimeType"] == "text/plain"
+    assert disguised_pdf.status_code == 422
+    assert disguised_pdf.get_json()["code"] == "invalid_file_content"
+
+
+def test_upload_rejects_path_traversal_binary_and_invalid_docx(app_module):
+    app = app_module.create_app()
+    settings = app.config["APP_SETTINGS"]
+
+    traversal = read_uploaded_file(SimpleNamespace(filename="../../private.txt", read=lambda: b"safe text"), settings)
+    assert traversal["filename"] == "private.txt"
+
+    with pytest.raises(Exception) as binary_error:
+        read_uploaded_file(SimpleNamespace(filename="notes.txt", read=lambda: b"text\x00binary"), settings)
+    assert getattr(binary_error.value, "code", "") == "invalid_file_content"
+
+    fake_docx = BytesIO()
+    with zipfile.ZipFile(fake_docx, "w") as archive:
+        archive.writestr("not-a-docx.txt", "no OpenXML document")
+    with pytest.raises(Exception) as docx_error:
+        read_uploaded_file(SimpleNamespace(filename="fake.docx", read=fake_docx.getvalue), settings)
+    assert getattr(docx_error.value, "code", "") == "corrupt_document"
+
+
+def test_server_accepts_pdf_signature_from_valid_pdf_bytes(app_module):
+    from pypdf import PdfWriter
+
+    writer = PdfWriter()
+    writer.add_blank_page(width=72, height=72)
+    payload = BytesIO()
+    writer.write(payload)
+    uploaded = read_uploaded_file(SimpleNamespace(filename="valid.pdf", read=payload.getvalue), app_module.create_app().config["APP_SETTINGS"])
+
+    assert uploaded["mime_type"] == "application/pdf"
+    assert uploaded["kind"] == "text"
+
+
+def test_valid_docx_and_hostile_filenames_stay_in_server_storage(app_module):
+    from docx import Document as DocxDocument
+
+    app = app_module.create_app()
+    app.config.update(TESTING=True)
+    docx_bytes = BytesIO()
+    docx = DocxDocument()
+    docx.add_paragraph("Valid DOCX content.")
+    docx.save(docx_bytes)
+
+    with app.test_client() as client:
+        token = login(client, uid="upload-filename-security")
+        valid_docx = client.post(
+            "/api/documents/upload",
+            data={"file": (BytesIO(docx_bytes.getvalue()), "valid.docx")},
+            content_type="multipart/form-data",
+            headers={"X-CSRF-Token": token},
+        )
+        assert valid_docx.status_code == 200
+
+        for filename in (
+            "/tmp/absolute.txt",
+            r"C:\temp\absolute.txt",
+            r"..\..\traversal.txt",
+            r"..\mixed/escape.txt",
+            "đề cương.txt",
+            ("a" * 300) + ".txt",
+        ):
+            response = client.post(
+                "/api/documents/upload",
+                data={"file": (BytesIO(b"safe text"), filename)},
+                content_type="multipart/form-data",
+                headers={"X-CSRF-Token": token},
+            )
+            assert response.status_code == 200, response.get_json()
+
+        for filename in ("....", "***"):
+            response = client.post(
+                "/api/documents/upload",
+                data={"file": (BytesIO(b"safe text"), filename)},
+                content_type="multipart/form-data",
+                headers={"X-CSRF-Token": token},
+            )
+            assert response.status_code == 422
+
+    settings = app.config["APP_SETTINGS"]
+    storage_root = Path(settings.upload_storage_dir).resolve()
+    db = db_session()
+    documents = db.query(Document).filter(Document.user_id == "upload-filename-security").all()
+    assert len(documents) == 7
+    for document in documents:
+        stored = Path(document.storage_path).resolve()
+        assert storage_root in stored.parents
+        assert stored.name == f"{document.id}.{document.filename.rsplit('.', 1)[-1]}"
 
 
 def test_streaming_chat_persists_messages(app_module, monkeypatch):

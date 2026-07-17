@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, func, select, update
 
 from services.database import Attachment, Conversation, Document, DocumentChunk, Message, User, UserMemory
 
@@ -14,6 +14,16 @@ QUOTA_MESSAGE = "Storage limit reached. Delete old files or upgrade your plan be
 
 class StorageQuotaError(ValueError):
     pass
+
+
+class UploadQuotaReservation:
+    """A durable reservation made before expensive document extraction begins."""
+
+    def __init__(self, user_id, bytes_reserved, documents_reserved=1):
+        self.user_id = str(user_id)
+        self.bytes_reserved = max(0, int(bytes_reserved or 0))
+        self.documents_reserved = max(0, int(documents_reserved or 0))
+        self.released = False
 
 
 def storage_root(settings):
@@ -155,6 +165,104 @@ def sync_user_storage_usage(db, user, settings):
     return breakdown
 
 
+def _locked_user(db, user_id):
+    stmt = select(User).where(User.id == user_id)
+    if db.get_bind().dialect.name != "sqlite":
+        stmt = stmt.with_for_update()
+    return db.scalar(stmt)
+
+
+def reserve_document_quota(db, user_id, settings, incoming_bytes):
+    """Atomically reserve raw upload bytes before parsing or embedding.
+
+    The reservation is committed by the caller before parsing. This avoids a
+    process-local lock and lets separate workers/database connections observe
+    in-flight uploads. The finalizer accounts for actual embedding storage.
+    """
+    incoming_bytes = max(0, int(incoming_bytes or 0))
+
+    # Sessions intentionally run with autoflush disabled. Persist a newly
+    # authenticated user before the conditional UPDATE so their first upload
+    # can be reserved as well.
+    db.flush()
+    user = db.get(User, user_id)
+    if not user:
+        raise StorageQuotaError(QUOTA_MESSAGE)
+
+    limit = storage_limit_for_user(user, settings)
+    document_limit = int(getattr(settings, "max_documents_per_user", 0) or 0)
+    conditions = [User.id == user_id]
+
+    if document_limit > 0:
+        current_documents = (
+            select(func.count(Document.id))
+            .where(Document.user_id == user_id)
+            .scalar_subquery()
+        )
+        conditions.append(current_documents + User.document_reserved_count < document_limit)
+
+    if limit > 0:
+        conditions.append(
+            User.storage_used_bytes + User.storage_reserved_bytes + incoming_bytes <= limit
+        )
+
+    result = db.execute(
+        update(User)
+        .where(*conditions)
+        .values(
+            storage_reserved_bytes=User.storage_reserved_bytes + incoming_bytes,
+            document_reserved_count=User.document_reserved_count + 1,
+        )
+        .execution_options(synchronize_session=False)
+    )
+    if result.rowcount != 1:
+        raise StorageQuotaError(QUOTA_MESSAGE)
+
+    db.expire(user, ["storage_reserved_bytes", "document_reserved_count"])
+    return UploadQuotaReservation(user_id, incoming_bytes)
+
+
+def release_document_quota_reservation(db, reservation):
+    """Release a reservation exactly once; safe to call from error cleanup."""
+    if not reservation or reservation.released:
+        return
+
+    user = _locked_user(db, reservation.user_id)
+    if user:
+        user.storage_reserved_bytes = max(0, int(user.storage_reserved_bytes or 0) - reservation.bytes_reserved)
+        user.document_reserved_count = max(0, int(user.document_reserved_count or 0) - reservation.documents_reserved)
+        db.flush()
+    reservation.released = True
+
+
+def finalize_document_quota_reservation(db, user_id, settings, reservation):
+    """Enforce final storage after chunks/embeddings were created.
+
+    Other unfinalized uploads remain represented by their reservations, so a
+    finalizer cannot consume capacity another request already reserved.
+    """
+    if not reservation or reservation.user_id != str(user_id):
+        raise StorageQuotaError(QUOTA_MESSAGE)
+
+    user = _locked_user(db, user_id)
+    if not user:
+        raise StorageQuotaError(QUOTA_MESSAGE)
+
+    breakdown = storage_breakdown_for_user(db, user_id, settings)
+    limit = storage_limit_for_user(user, settings)
+    remaining_reservations = max(0, int(user.storage_reserved_bytes or 0) - reservation.bytes_reserved)
+
+    if limit > 0 and int(breakdown["total"]) + remaining_reservations > limit:
+        raise StorageQuotaError(QUOTA_MESSAGE)
+
+    user.storage_used_bytes = int(breakdown["total"])
+    user.storage_reserved_bytes = remaining_reservations
+    user.document_reserved_count = max(0, int(user.document_reserved_count or 0) - reservation.documents_reserved)
+    reservation.released = True
+    db.flush()
+    return breakdown
+
+
 def storage_quota_payload(db, user, settings):
     breakdown = sync_user_storage_usage(db, user, settings)
     limit = storage_limit_for_user(user, settings)
@@ -192,6 +300,7 @@ def storage_quota_payload(db, user, settings):
 
 
 def ensure_document_quota(db, user_id, settings, incoming_bytes):
+    """Compatibility preflight for callers that do not need a reservation."""
     if settings.max_documents_per_user > 0 and document_count_for_user(db, user_id) >= settings.max_documents_per_user:
         raise StorageQuotaError(QUOTA_MESSAGE)
 

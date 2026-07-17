@@ -12,7 +12,7 @@ from services.ai.errors import (
     RateLimitError,
     UpstreamAPIError,
 )
-from services.ai.providers.base import AIProvider, build_user_content, split_attachments
+from services.ai.providers.base import AIProvider
 
 
 class AnthropicProvider(AIProvider):
@@ -46,27 +46,32 @@ class AnthropicProvider(AIProvider):
         return payload.get("data", [])
 
     def build_body(self, message, model, attachments, stream=False):
-        text_content = build_user_content(message, attachments)
-        _text_attachments, image_attachments = split_attachments(attachments)
-        content = [{"type": "text", "text": text_content}]
+        messages, image_attachments = self.prepare_messages(message, attachments)
+        system_parts = [item["content"] for item in messages if item["role"] in {"system", "developer"}]
+        native_messages = []
+        user_indexes = [index for index, item in enumerate(messages) if item["role"] == "user"]
+        final_user_index = user_indexes[-1] if user_indexes else -1
+        for index, item in enumerate(messages):
+            if item["role"] in {"system", "developer"}:
+                continue
+            content = [{"type": "text", "text": item["content"]}]
+            if index == final_user_index:
+                for attachment in image_attachments:
+                    _header, encoded_data = attachment["data_url"].split(";base64,", 1)
+                    content.append({"type": "image", "source": {
+                        "type": "base64", "media_type": attachment["mime_type"], "data": encoded_data,
+                    }})
+            native_messages.append({"role": item["role"], "content": content})
 
-        for attachment in image_attachments:
-            _header, encoded_data = attachment["data_url"].split(";base64,", 1)
-            content.append({
-                "type": "image",
-                "source": {
-                    "type": "base64",
-                    "media_type": attachment["mime_type"],
-                    "data": encoded_data,
-                },
-            })
-
-        return {
+        body = {
             "model": model,
             "max_tokens": self.config.max_output_tokens,
             "stream": stream,
-            "messages": [{"role": "user", "content": content}],
+            "messages": native_messages,
         }
+        if system_parts:
+            body["system"] = "\n\n".join(system_parts)
+        return body
 
     def generate_reply(self, message, model, attachments):
         data = self.request_json(

@@ -45,6 +45,13 @@ def env_int(name, default):
         return default
 
 
+def env_float(name, default):
+    try:
+        return float(env_value(name, str(default)))
+    except ValueError:
+        return default
+
+
 def env_csv(name):
     return tuple(item.strip() for item in env_value(name).split(",") if item.strip())
 
@@ -136,9 +143,20 @@ class AppSettings:
     embedding_model: str
     embedding_dimensions: int
     embedding_api_key: str
+    embedding_base_url: str
     rag_top_k: int
     rag_chunk_size_chars: int
     rag_chunk_overlap_chars: int
+    rag_max_document_pages: int
+    rag_max_extracted_characters: int
+    rag_max_chunks_per_document: int
+    rag_max_embedding_input_tokens: int
+    rag_ingestion_timeout_seconds: int
+    rag_embedding_batch_size: int
+    rag_retrieval_mode: str
+    rag_candidate_k: int
+    rag_hybrid_semantic_weight: float
+    rag_min_relevance_score: float
     pgvector_index_type: str
     pgvector_ivfflat_lists: int
     pgvector_hnsw_m: int
@@ -330,9 +348,23 @@ def load_settings(app_root):
         embedding_model=env_value("EMBEDDING_MODEL", "local-hash-embedding"),
         embedding_dimensions=max(1, env_int("EMBEDDING_DIMENSIONS", 256)),
         embedding_api_key=env_value("EMBEDDING_API_KEY"),
+        embedding_base_url=env_value("EMBEDDING_BASE_URL", "https://api.openai.com/v1"),
         rag_top_k=max(1, env_int("RAG_TOP_K", 5)),
         rag_chunk_size_chars=max(500, env_int("RAG_CHUNK_SIZE_CHARS", 1500)),
         rag_chunk_overlap_chars=max(0, env_int("RAG_CHUNK_OVERLAP_CHARS", 250)),
+        # These limits bound work after a valid file has been accepted. They are
+        # intentionally generous for ordinary reports, but prevent one upload
+        # from turning into an unbounded extraction or embedding job.
+        rag_max_document_pages=max(1, env_int("RAG_MAX_DOCUMENT_PAGES", 500)),
+        rag_max_extracted_characters=max(1_000, env_int("RAG_MAX_EXTRACTED_CHARACTERS", 1_000_000)),
+        rag_max_chunks_per_document=max(1, env_int("RAG_MAX_CHUNKS_PER_DOCUMENT", 1_000)),
+        rag_max_embedding_input_tokens=max(1_000, env_int("RAG_MAX_EMBEDDING_INPUT_TOKENS", 250_000)),
+        rag_ingestion_timeout_seconds=max(1, env_int("RAG_INGESTION_TIMEOUT_SECONDS", 120)),
+        rag_embedding_batch_size=max(1, env_int("RAG_EMBEDDING_BATCH_SIZE", 32)),
+        rag_retrieval_mode=env_value("RAG_RETRIEVAL_MODE", "hybrid").lower() or "hybrid",
+        rag_candidate_k=max(1, min(env_int("RAG_CANDIDATE_K", 20), 100)),
+        rag_hybrid_semantic_weight=max(0.0, min(env_float("RAG_HYBRID_SEMANTIC_WEIGHT", 0.65), 1.0)),
+        rag_min_relevance_score=max(0.0, min(env_float("RAG_MIN_RELEVANCE_SCORE", 0.08), 1.0)),
         pgvector_index_type=env_value("PGVECTOR_INDEX_TYPE", "hnsw").lower() or "hnsw",
         pgvector_ivfflat_lists=max(1, env_int("PGVECTOR_IVFFLAT_LISTS", 100)),
         pgvector_hnsw_m=max(2, env_int("PGVECTOR_HNSW_M", 16)),

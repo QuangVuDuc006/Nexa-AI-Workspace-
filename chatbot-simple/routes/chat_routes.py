@@ -8,6 +8,7 @@ from services.chat_context_pipeline import build_chat_context, schedule_auto_mem
 from services.http import error_response
 from services.memory_service import MemoryValidationError, create_memory, detect_explicit_memory
 from services.persistence import serialize_conversation, serialize_message, update_assistant_message
+from services.rag.citations import select_cited_sources
 from services.security import csrf_protect, rate_limit
 from services.storage_safety import StorageQuotaError
 
@@ -90,7 +91,7 @@ def create_chat_blueprint(deps):
                     "conversation_id": payload["conversation_id"],
                     "user_message_id": payload["user_message_id"],
                     "assistant_message_id": payload["assistant_message_id"],
-                    "message_preview": payload["message"][:200],
+                    "message_length": len(payload["message"]),
                 },
             )
             explicit_memory = capture_explicit_memory(db, user.id, payload["message"])
@@ -105,20 +106,19 @@ def create_chat_blueprint(deps):
                 explicit_memory_value=getattr(explicit_memory, "value", ""),
             )
             rag_context = prepared_context["rag_context"]
-            context_message = prepared_context["context_message"]
+            provider_messages = prepared_context["messages"]
             log_memory_debug(
                 deps,
                 "memory_debug chat provider_context",
                 {
                     "conversation_id": payload["conversation_id"],
-                    "context_length": len(context_message),
+                    "context_length": sum(len(str(message["content"])) for message in provider_messages),
                     "rag_chunk_count": len(rag_context["chunks"]),
-                    "context_preview": context_message[:800],
                 },
             )
             stream = chat_router.prepare_stream(
                 provider_id,
-                context_message,
+                provider_messages,
                 model,
                 payload["attachments"],
             )
@@ -143,7 +143,7 @@ def create_chat_blueprint(deps):
                 if chunk:
                     reply_parts.append(chunk)
 
-            reply = "".join(reply_parts)
+            reply, cited_sources = select_cited_sources("".join(reply_parts), rag_context["citations"])
             assistant = update_assistant_message(
                 db,
                 user.id,
@@ -151,6 +151,7 @@ def create_chat_blueprint(deps):
                 reply,
                 stream.provider,
                 stream.model,
+                citations=cited_sources,
             )
             db.commit()
             trigger_conversation_summary(user.id, conversation, chat_router, provider_id, model)
@@ -161,7 +162,6 @@ def create_chat_blueprint(deps):
                     "conversation_id": conversation.id,
                     "assistant_message_id": assistant_message.id,
                     "reply_length": len(reply),
-                    "reply_preview": reply[:300],
                 },
             )
             return jsonify({
@@ -171,11 +171,11 @@ def create_chat_blueprint(deps):
                 "conversation": serialize_conversation_with_message_citations(
                     conversation,
                     assistant.id,
-                    rag_context["citations"],
+                    cited_sources,
                 ),
                 "user_message": serialize_message(user_message),
-                "assistant_message": serialize_message_with_citations(assistant, rag_context["citations"]),
-                "citations": rag_context["citations"],
+                "assistant_message": serialize_message_with_citations(assistant, cited_sources),
+                "citations": cited_sources,
             })
         except StorageQuotaError as error:
             db.rollback()
@@ -216,7 +216,7 @@ def create_chat_blueprint(deps):
                     "conversation_id": payload["conversation_id"],
                     "user_message_id": payload["user_message_id"],
                     "assistant_message_id": payload["assistant_message_id"],
-                    "message_preview": payload["message"][:200],
+                    "message_length": len(payload["message"]),
                 },
             )
             explicit_memory = capture_explicit_memory(db, user.id, payload["message"])
@@ -231,20 +231,19 @@ def create_chat_blueprint(deps):
                 explicit_memory_value=getattr(explicit_memory, "value", ""),
             )
             rag_context = prepared_context["rag_context"]
-            context_message = prepared_context["context_message"]
+            provider_messages = prepared_context["messages"]
             log_memory_debug(
                 deps,
                 "memory_debug stream provider_context",
                 {
                     "conversation_id": payload["conversation_id"],
-                    "context_length": len(context_message),
+                    "context_length": sum(len(str(message["content"])) for message in provider_messages),
                     "rag_chunk_count": len(rag_context["chunks"]),
-                    "context_preview": context_message[:800],
                 },
             )
             stream = chat_router.prepare_stream(
                 provider_id,
-                context_message,
+                provider_messages,
                 model,
                 payload["attachments"],
             )
@@ -295,9 +294,9 @@ def create_chat_blueprint(deps):
                     "conversation": serialize_conversation_with_message_citations(
                         conversation,
                         assistant_message.id,
-                        rag_context["citations"],
+                        [],
                     ),
-                    "citations": rag_context["citations"],
+                    "citations": [],
                 })
 
                 for text_chunk in stream.chunks:
@@ -305,15 +304,17 @@ def create_chat_blueprint(deps):
                         reply_parts.append(text_chunk)
                         yield json_stream_event({"type": "token", "text": text_chunk})
 
+                reply, cited_sources = select_cited_sources("".join(reply_parts), rag_context["citations"])
                 persisted_db = db_session()
                 try:
                     persisted_assistant = update_assistant_message(
                         persisted_db,
                         user.id,
                         assistant_message.id,
-                        "".join(reply_parts),
+                        reply,
                         stream.provider,
                         stream.model,
+                        citations=cited_sources,
                     )
                     persisted_db.commit()
                     trigger_conversation_summary(
@@ -331,8 +332,7 @@ def create_chat_blueprint(deps):
                     {
                         "conversation_id": conversation.id,
                         "assistant_message_id": assistant_message.id,
-                        "reply_length": len("".join(reply_parts)),
-                        "reply_preview": "".join(reply_parts)[:300],
+                        "reply_length": len(reply),
                     },
                 )
                 yield json_stream_event({
@@ -340,7 +340,8 @@ def create_chat_blueprint(deps):
                     "provider": stream.provider,
                     "model": stream.model,
                     "assistantMessageId": assistant_message.id,
-                    "citations": rag_context["citations"],
+                    "reply": reply,
+                    "citations": cited_sources,
                 })
             except GeneratorExit:
                 persisted_db = db_session()

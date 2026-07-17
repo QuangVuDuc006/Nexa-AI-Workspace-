@@ -1,6 +1,8 @@
 # RAG Evaluation
 
-The evaluation framework measures the same user-scoped retrieval path used by chat: query embedding, `search_relevant_chunks`, and RAG citation formatting. It does not call a model provider. This keeps retrieval regressions deterministic and inexpensive; generated answers can be supplied separately for citation and heuristic faithfulness checks.
+The evaluation framework measures the same user-scoped retrieval path used by chat: query embedding, `search_relevant_chunks`, and RAG citation formatting. The included benchmark contains 34 cases across single-document, multi-document, unanswerable, near-duplicate, citation, user-isolation, adversarial-injection, and Vietnamese paraphrase categories. It does not call a generation provider, so generated answers can be supplied separately for citation and heuristic faithfulness checks.
+
+When an answers JSON mapping is supplied, the report separately measures whether the generated answer cites the relevant retrieved IDs, flags answers with no citation, and distinguishes that result from retrieval-candidate precision. The fixture also includes Vietnamese paraphrase and unanswerable cases; production decisions should add approved real documents and queries.
 
 ## Run The Sample
 
@@ -56,15 +58,21 @@ Use `--answers-json answers.json` to assess generated answers. The file is a JSO
 
 ## Metrics
 
-- Recall@K: fraction of gold relevance targets retrieved within the first K chunks.
-- Precision@K: fraction of retrieved chunks in the first K that are gold-relevant.
-- MRR: reciprocal rank of the first gold-relevant chunk.
+- Recall@K: fraction of gold relevance targets retrieved within the first K chunks. Only answerable cases are included in its denominator.
+- Precision@K: fraction of retrieved chunks in the first K that are gold-relevant. Only answerable cases are included in its denominator.
+- MRR: reciprocal rank of the first gold-relevant chunk; zero when no gold target is retrieved. Only answerable cases are included.
 - Retrieval latency: embedding, search-only, and end-to-end retrieval timings per case; p50/p95 in the report summary.
 - Citation correctness: precision and recall of RAG-produced citations against the gold relevance targets.
 - Hallucination heuristic: flags answer sentences whose meaningful tokens have less than 40% overlap with retrieved content, and records citation IDs absent from the retrieved citation set.
+- Negative refusal accuracy: the fraction of supplied answers for unanswerable cases that explicitly state that the documents lack enough information. It is not reported when no generated answers are supplied.
 
 The hallucination check is intentionally conservative and lexical. It is a triage signal, not a substitute for expert annotation or model-based factuality evaluation.
 
 ## Reports And Regression Use
 
-Every run writes `<report-name>.json` for tooling and `<report-name>.md` for review. Keep a golden dataset alongside the documents or product area it represents, then compare reports in CI or release review. Start with focused high-value questions, include negative/distractor documents, and add a case whenever a retrieval or citation bug is found.
+Every run writes `<report-name>.json` for tooling and `<report-name>.md` for review. Existing reports are preserved by adding a numeric suffix. The report records dataset version, embedding provider/model/dimension, vector store, database dialect, top-K, and whether the run used deterministic local or semantic embeddings.
+
+The local hash embedding path is suitable for deterministic CI regression checks only; it is not evidence of production semantic retrieval quality. For a semantic run, configure `EMBEDDING_PROVIDER`, `EMBEDDING_MODEL`, `EMBEDDING_DIMENSIONS`, and the provider credential, then run the same command against an isolated benchmark database. LLM-as-judge, if added later, must remain a review aid rather than ground truth.
+Source excerpts are excluded from JSON and Markdown evaluation reports by default. Use
+`--include-source-excerpts` only for a protected local debugging run where the source
+content is authorized for that report.

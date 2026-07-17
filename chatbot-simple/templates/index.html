@@ -441,6 +441,29 @@
         </div>
     </section>
 
+    <section class="dialog-layer document-preview-dialog" aria-hidden="true">
+        <div class="dialog-panel document-preview-panel" role="dialog" aria-modal="true" aria-labelledby="documentPreviewTitle" aria-describedby="documentPreviewExcerpt">
+            <header class="dialog-header document-preview-header">
+                <div class="document-preview-copy">
+                    <span class="meta-label">Source citation</span>
+                    <h2 id="documentPreviewTitle">PDF preview</h2>
+                    <p id="documentPreviewExcerpt" class="document-preview-excerpt"></p>
+                </div>
+                <div class="document-preview-actions">
+                    <a class="secondary-button document-preview-download" target="_blank" rel="noopener noreferrer" hidden>Download</a>
+                    <button class="icon-button document-preview-close-button" type="button" aria-label="Close PDF preview">
+                        <span class="material-symbols-outlined">close</span>
+                    </button>
+                </div>
+            </header>
+            <div class="document-preview-frame-shell">
+                <iframe class="document-preview-frame" title="PDF document preview" referrerpolicy="same-origin"></iframe>
+                <p class="document-preview-status" role="status" aria-live="polite" hidden></p>
+            </div>
+            <p class="document-preview-note">If your browser cannot display this PDF, use Download to open the original file.</p>
+        </div>
+    </section>
+
     <div class="toast-region" aria-live="polite" aria-atomic="true"></div>
 
     <script type="module" src="{{ url_for('static', filename='js/main.js') }}?v=math-error-fallback-1"></script>

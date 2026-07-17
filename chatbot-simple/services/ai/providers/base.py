@@ -70,6 +70,38 @@ def build_user_content(user_message, attachments):
     return "\n".join(sections)
 
 
+def normalize_messages(value):
+    """Accept the legacy string input while keeping provider calls role-aware."""
+    if isinstance(value, str):
+        return [{"role": "user", "content": value}]
+
+    messages = []
+    for item in value or []:
+        role = str(item.get("role") or "").strip().lower() if isinstance(item, dict) else ""
+        content = str(item.get("content") or "") if isinstance(item, dict) else ""
+        if role in {"system", "developer", "user", "assistant"} and content.strip():
+            messages.append({"role": role, "content": content})
+    return messages
+
+
+def add_attachments_to_messages(messages, attachments):
+    """Attach text and image input to the final user turn, never to policy messages."""
+    prepared = [dict(message) for message in normalize_messages(messages)]
+    text_attachments, image_attachments = split_attachments(attachments)
+    if not text_attachments and not image_attachments:
+        return prepared, image_attachments
+
+    for message in reversed(prepared):
+        if message["role"] == "user":
+            if text_attachments:
+                attachment_text = build_user_content("", text_attachments).removeprefix(MATH_FORMAT_INSTRUCTION).lstrip()
+                message["content"] = f"{message['content']}\n\n{attachment_text}".strip()
+            return prepared, image_attachments
+
+    prepared.append({"role": "user", "content": build_user_content("", text_attachments)})
+    return prepared, image_attachments
+
+
 class AIProvider:
     def __init__(self, config):
         self.config = config
@@ -126,6 +158,9 @@ class AIProvider:
                 provider=self.provider_id,
                 model=model,
             )
+
+    def prepare_messages(self, messages, attachments):
+        return add_attachments_to_messages(messages, attachments)
 
     def generate_reply(self, message, model, attachments):
         raise NotImplementedError

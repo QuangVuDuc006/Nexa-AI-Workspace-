@@ -1,4 +1,4 @@
-const CITATION_MARKER_RE = /\[\[(?:cite|source):(\d+)\]\]|\[(\d+)\]/g;
+const CITATION_MARKER_RE = /\[\[cite:([1-9]\d*)\]\]/g;
 
 export function normalizeCitationId(value) {
     return String(value ?? "").trim();
@@ -47,12 +47,76 @@ export function citationTitle(citation) {
     return parts.join(" - ");
 }
 
+export function citationExcerpt(citation, maxLength = 220) {
+    const raw = String(citation?.source_excerpt || citation?.sourceExcerpt || "").replace(/\s+/g, " ").trim();
+
+    if (!raw || raw.length <= maxLength) {
+        return raw;
+    }
+
+    return `${raw.slice(0, Math.max(0, maxLength - 3)).trimEnd()}...`;
+}
+
+function isDocumentEndpointUrl(value, endpoint) {
+    const escapedEndpoint = endpoint.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const pattern = new RegExp(`^/api/documents/[^/?#]+/${escapedEndpoint}(?:[?#]|$)`);
+
+    return typeof value === "string" && pattern.test(value);
+}
+
+function citationDownloadUrl(citation) {
+    const value = String(citation?.url || "");
+    return isDocumentEndpointUrl(value, "content") ? value : "";
+}
+
+function citationPreviewUrl(citation, downloadUrl) {
+    const previewUrl = String(citation?.preview_url || citation?.previewUrl || "");
+
+    if (isDocumentEndpointUrl(previewUrl, "preview")) {
+        return previewUrl;
+    }
+
+    const pageNumber = citation?.page_number ?? citation?.pageNumber;
+    const filename = String(citation?.filename || "");
+
+    // Older persisted citations predate previewUrl. PDF citations can still use
+    // the new preview endpoint without changing their saved message payload.
+    if (pageNumber && /\.pdf$/i.test(filename) && downloadUrl) {
+        return downloadUrl.replace(/\/content(?=[?#]|$)/, "/preview");
+    }
+
+    return "";
+}
+
 export function createCitationReference(citation, citationId = "", documentRef = document) {
-    const reference = documentRef.createElement("span");
+    const downloadUrl = citationDownloadUrl(citation);
+    const previewUrl = citationPreviewUrl(citation, downloadUrl);
+    const reference = documentRef.createElement(previewUrl ? "button" : (downloadUrl ? "a" : "span"));
     reference.className = "citation-ref";
-    reference.title = citationTitle(citation);
-    reference.setAttribute("aria-hidden", "true");
-    reference.textContent = "";
+    const label = citationDisplayText(citation);
+    const excerpt = citationExcerpt(citation);
+    const title = citationTitle(citation);
+    const resolvedCitationId = normalizeCitationId(citationId || citation?.id);
+    reference.title = [title, excerpt ? `Excerpt: ${excerpt}` : ""].filter(Boolean).join("\n");
+    reference.textContent = `[${resolvedCitationId} | ${label}]`;
+    reference.setAttribute("aria-label", `Source ${resolvedCitationId}: ${title}${excerpt ? `. Excerpt: ${excerpt}` : ""}`);
+
+    if (previewUrl) {
+        reference.type = "button";
+        reference.dataset.action = "open-document-preview";
+        reference.dataset.citationId = resolvedCitationId;
+        reference.dataset.previewUrl = previewUrl;
+        reference.dataset.downloadUrl = downloadUrl;
+        reference.dataset.citationTitle = title;
+        reference.dataset.citationExcerpt = excerpt;
+        reference.setAttribute("aria-haspopup", "dialog");
+    } else if (downloadUrl) {
+        reference.href = downloadUrl;
+        reference.target = "_blank";
+        reference.rel = "noopener noreferrer";
+        reference.dataset.citationId = resolvedCitationId;
+    }
+
     return reference;
 }
 
@@ -61,16 +125,15 @@ export function citationMarkerParts(text, citations = []) {
     const parts = [];
     let cursor = 0;
     CITATION_MARKER_RE.lastIndex = 0;
-    String(text || "").replace(CITATION_MARKER_RE, (match, markerId, bareId, offset) => {
+    String(text || "").replace(CITATION_MARKER_RE, (match, markerId, offset) => {
         if (offset > cursor) {
             parts.push({ type: "text", text: String(text || "").slice(cursor, offset) });
         }
 
-        const id = markerId || bareId;
-        const citation = lookup.get(normalizeCitationId(id));
+        const citation = lookup.get(normalizeCitationId(markerId));
 
         if (citation) {
-            parts.push({ type: "citation", citationId: normalizeCitationId(id), citation });
+            parts.push({ type: "citation", citationId: normalizeCitationId(markerId), citation });
         } else {
             parts.push({ type: "text", text: match });
         }

@@ -10,7 +10,7 @@ from sqlalchemy import and_, select
 
 from services.database import AuditLog, Attachment, Conversation, Document, Message, User, new_id, utc_now
 from services.storage_safety import delete_local_file, ensure_upload_storage_quota
-from services.uploads import IMAGE_MIME_TYPES, sanitize_filename
+from services.uploads import IMAGE_MIME_TYPES, UploadError, sanitize_filename, validate_image_bytes
 
 
 SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,79}$")
@@ -82,6 +82,20 @@ def serialize_attachment(attachment):
     return payload
 
 
+def deserialize_message_citations(value):
+    if isinstance(value, list):
+        citations = value
+    else:
+        try:
+            citations = json.loads(str(value or "[]"))
+        except (TypeError, ValueError, json.JSONDecodeError):
+            return []
+
+    if not isinstance(citations, list):
+        return []
+    return [citation for citation in citations if isinstance(citation, dict)]
+
+
 def serialize_message(message):
     return {
         "id": message.id,
@@ -95,6 +109,7 @@ def serialize_message(message):
         "isError": bool(message.is_error),
         "isLoading": False,
         "isStopped": bool(message.is_stopped),
+        "citations": deserialize_message_citations(getattr(message, "citation_data", "[]")),
     }
 
 
@@ -221,8 +236,11 @@ def parse_data_url(data_url):
         raise ValueError("Only PNG, JPG, JPEG, WebP, and GIF images are supported.")
 
     try:
-        return mime_type, base64.b64decode(encoded, validate=True)
+        raw = base64.b64decode(encoded, validate=True)
+        return validate_image_bytes(raw), raw
     except ValueError as error:
+        raise ValueError("Invalid image attachment.") from error
+    except UploadError as error:
         raise ValueError("Invalid image attachment.") from error
 
 
@@ -450,7 +468,17 @@ def ensure_message(db, conversation, message_id, role, text="", provider="", mod
     return message
 
 
-def update_assistant_message(db, user_id, message_id, text, provider="", model="", is_error=False, is_stopped=False):
+def update_assistant_message(
+    db,
+    user_id,
+    message_id,
+    text,
+    provider="",
+    model="",
+    is_error=False,
+    is_stopped=False,
+    citations=None,
+):
     message = get_message_for_user(db, user_id, message_id)
 
     if not message:
@@ -464,6 +492,8 @@ def update_assistant_message(db, user_id, message_id, text, provider="", model="
     message.model = model or message.model
     message.is_error = bool(is_error)
     message.is_stopped = bool(is_stopped)
+    if citations is not None:
+        message.citation_data = json.dumps(list(citations or []), ensure_ascii=False, separators=(",", ":"))
     message.updated_at = utc_now()
     message.conversation.updated_at = utc_now()
     return message
