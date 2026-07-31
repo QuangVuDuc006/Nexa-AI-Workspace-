@@ -101,7 +101,7 @@ The repository already includes the following tracked visual assets; no generate
 
 | Default workspace | Interactive detail state |
 | --- | --- |
-| <img src="chatbot-dashboard/public/assets/Normal.png" alt="Nexa AI normal interface state" width="420"> | <img src="chatbot-dashboard/public/assets/Hover.png" alt="Nexa AI hover and detail state" width="420"> |
+| <img src="chatbot-dashboard\public\assets\Workspace.png" alt="Nexa AI normal interface state" width="420"> | <img src="chatbot-dashboard\public\assets\detail state.png" alt="Nexa AI hover and detail state" width="420"> |
 
 ## Architecture
 

@@ -101,7 +101,7 @@ Repository đã có các visual asset được track sau; không cần demo medi
 
 | Workspace mặc định | Trạng thái tương tác chi tiết |
 | --- | --- |
-| <img src="chatbot-dashboard/public/assets/Normal.png" alt="Trạng thái giao diện Nexa AI bình thường" width="420"> | <img src="chatbot-dashboard/public/assets/Hover.png" alt="Trạng thái hover và chi tiết của Nexa AI" width="420"> |
+| <img src="chatbot-dashboard\public\assets\Workspace.png" alt="Trạng thái giao diện Nexa AI bình thường" width="420"> | <img src="chatbot-dashboard\public\assets\detail state.png" alt="Trạng thái hover và chi tiết của Nexa AI" width="420"> |
 
 ## Kiến trúc
 
