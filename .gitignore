@@ -1,4 +1,9 @@
-# Python Artifacts
+# Environment
+.env
+.env.*
+!.env.example
+
+# Python
 __pycache__/
 *.py[cod]
 *$py.class
@@ -15,7 +20,12 @@ env/
 ENV/
 __pypackages__/
 
-# Web / Node / Frontend Build output
+# Flask runtime
+instance/
+*.sqlite
+*.sqlite3
+
+# Node
 node_modules/
 dist/
 build/
@@ -26,35 +36,39 @@ out/
 .turbo/
 coverage/
 
-# Environment configurations and Secrets
-.env
-.env.*
-!.env.example
+# Secrets
 *firebase-adminsdk*.json
 *serviceAccount*.json
 *.pem
 *.key
 
-# Log files
+# Logs and temporary files
 *.log
 *.out
 *.err
+*.bak
+*.old
+*.tmp
+*.orig
+*~
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
-server-*.log
-vite-dev.log
-vite-dev.err.log
-server-*.out
-server-*.err
 
-# Local databases and File Uploads
-instance/
-chatbot-simple/instance/
-*.sqlite3
+# Generated evaluation reports
+chatbot-simple/evaluation/reports/*
+!chatbot-simple/evaluation/reports/current-sample-quality.json
+!chatbot-simple/evaluation/reports/current-sample-quality.md
 
-# OS Files
+# IDE and OS
+.vscode/
+.idea/
 .DS_Store
 Thumbs.db
 desktop.ini
+
+#AI
+.agents
+.codex
+AGENTS.MD
